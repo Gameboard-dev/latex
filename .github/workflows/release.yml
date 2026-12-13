@@ -26,8 +26,8 @@ jobs:
       attestations: write
     env:
       # obsidian-cargo-lib's commit the plugin is built with (update it when the workspace changes; the plugin needs
-      # only its shared crate, obsidian-kit, and pack)
-      CARGO_LIB_COMMIT: ae9a2fd1b128a17a1aff359a4440be930152014f
+      # only its shared crate, obsidian-kit, the word-count crate, and pack, which also builds the Word writer, docx/)
+      CARGO_LIB_COMMIT: 3e042084e3e20df183d262d0544d34fc68258226
       # must match the wasm-bindgen crate (core/Cargo.toml)
       WASM_BINDGEN: 0.2.129
     steps:
@@ -81,7 +81,7 @@ jobs:
       # The tests that need TeX, Python or real notes are skipped without their variables (README, Development).
       - name: The plugin's tests
         working-directory: workspace
-        run: cargo test --release -p latex-core
+        run: cargo test --release -p latex-core -p latex-docx
 
       - name: Build the release's files
         working-directory: workspace
