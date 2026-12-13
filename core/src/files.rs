@@ -125,6 +125,30 @@ pub async fn read(p: &Place) -> Option<String> {
     r.ok().and_then(|t| t.as_string())
 }
 
+/// The bytes of a file (a picture, a Word template), or None when there is none (or it cannot be read).
+pub async fn read_bytes(p: &Place) -> Option<Vec<u8>> {
+    if !exists(p).await {
+        return None;
+    }
+    let r = match p {
+        Place::Vault(v) => done(call!(adapter().ok()?, readBinary, v.as_str())).await,
+        Place::Disk(d) => done(call!(fsp().ok()?, readFile, d.as_str())).await,
+    };
+    r.ok().map(|b| js_sys::Uint8Array::new(&b).to_vec())
+}
+
+/// Bytes written to a file (the Word document), its folder made if missing.
+pub async fn write_bytes(p: &Place, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = parent(p) {
+        mkdir(&dir).await?;
+    }
+    let data = js_sys::Uint8Array::from(bytes);
+    match p {
+        Place::Vault(v) => done(call!(adapter()?, writeBinary, v.as_str(), data.buffer())).await.map(drop),
+        Place::Disk(d) => done(call!(fsp()?, writeFile, d.as_str(), data)).await.map(drop),
+    }
+}
+
 pub async fn mkdir(dir: &Place) -> Result<(), String> {
     if exists(dir).await {
         return Ok(());

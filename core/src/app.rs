@@ -48,10 +48,16 @@ pub struct Settings {
     /// The chapter notes left out of the PDF (by name, without .md): still converted, each .tex opening with \endinput
     /// (pipeline::leave_out).
     pub left_out: Vec<String>,
-    /// Not used since 2026-10-27: the preamble, title page, glossary and appendix have fixed names (order.rs); kept so
-    /// an older data.json reads.
+    /// Not used since 2026-10-27: the preamble, title page and appendix have fixed names (order.rs); kept so an older
+    /// data.json reads.
     pub preamble_note: String,
+    /// The glossary note: a vault path with a folder (`Glossary/Terms.md`) names a note anywhere in the vault, read and
+    /// converted with the notes folder's (author, 2026-12-13); any other value, the notes folder's own glossary note
+    /// (fixed name, order.rs).
     pub glossary_note: String,
+    /// A note whose `abbr` property lists acronyms as "KEY: Expansion" (the Abbreviations and Acronyms plugin's list):
+    /// it gives an acronym entry of the glossary the long form the entry lacks. Empty: none.
+    pub acronyms_note: String,
     pub title_page_note: String,
     pub appendix_note: String,
     pub number_new_notes: bool,
@@ -107,6 +113,11 @@ pub struct Settings {
     pub counts_file: String,
     /// The .bib whose authors a narrative citation prints, for the counts: in the output folder, or an absolute path.
     pub bib_file: String,
+    /// Also write the document as a Word file after each successful full build (word.rs).
+    pub docx: bool,
+    /// A Word template in the vault (.docx or .dotx) whose styles and page setup the Word file takes; empty, the
+    /// plugin's own plain one.
+    pub docx_template: String,
     /// data.json's wordcountRules (wordcount::Rules::new); not in the settings tab since 2026-10-28.
     pub wordcount_rules: String,
     /// Inline maths counts as one word (wordcount::Rules::inline_math_word).
@@ -142,6 +153,7 @@ impl Default for Settings {
             left_out: Vec::new(),
             preamble_note: o.preamble,
             glossary_note: o.glossary,
+            acronyms_note: String::new(),
             title_page_note: o.title_page,
             appendix_note: "appendix".into(),
             number_new_notes: false,
@@ -178,6 +190,8 @@ impl Default for Settings {
             count_off: Macros::default().off,
             counts_file: "wordcounts.tex".into(),
             bib_file: "My Library.bib".into(),
+            docx: false,
+            docx_template: String::new(),
             wordcount_rules: String::new(),
             inline_math_word: true,
             tikz_libraries: o.tikz_libraries,
@@ -281,6 +295,8 @@ pub struct App {
     /// The glossary entries in use when the glossary's .tex was last written (Index::used_terms): a chapter whose save
     /// changes them has the glossary written again, since its .tex defines only those (None: not written this session).
     glossary_used: Option<Vec<String>>,
+    /// The acronyms note's long forms (Settings::acronyms_note), read with the notes and again when it is saved.
+    long_forms: HashMap<String, String>,
     /// Settings changed since data.json was last written: the notes to read again, the word-count rules to rebuild.
     pending: (bool, bool),
     /// The fast preview's slot (compile.rs).
@@ -307,6 +323,8 @@ const UI: &[Row] = &[
     ("", "", "The notes are written for the example preamble (its commands for the title page, the glossary, the word counts and listings); a notes folder without a preamble note gets a copy of it. A preamble of your own must define the same commands (README: Conventions). The example: ", Ctl::Link(EXAMPLE_PREAMBLE)),
     ("", "Folders and files", "", Ctl::Head),
     ("notesFolder", "Notes folder", "The folder in the vault whose notes are the document's parts (its subfolders are not read).", Ctl::Text),
+    ("glossaryNote", "Glossary note", "The note whose entries are the glossary: empty, the notes folder's glossary note (one # heading per entry). A note anywhere else in the vault, by its path (Glossary/Terms.md), may group its entries: they are the headings of its deepest level (### SNR under ## S), with **Long form:** and a description under each; the note's title and its one-letter headings are not entries. Chapters link to an entry as [[Terms#SNR|SNR]]. Its .tex is written to the output folder under the note's name (Terms.tex), which the main file reads in its preamble (\\input{Terms}). Only the entries the document links to are defined, as always.", Ctl::Text),
+    ("acronymsNote", "Acronyms note", "A note whose abbr property lists acronyms as \"KEY: Expansion\" (the Abbreviations and Acronyms plugin's list, such as Glossary/Acronyms.md). An acronym entry of the glossary without its own **Long form:** takes its long form from here; an acronym with several (\"A / B\") is reported instead. Empty, the default: none.", Ctl::Text),
     ("excludeFolders", "Excluded folders", "Folders of notes that are never part of the document, such as notes that explain a chapter in more depth. A chapter may link to them anywhere (to a note, a heading or a block), and each such link is left out of the PDF without a warning. Written as a regular expression, matched against the path in the vault of every folder a note is in: companion_notes$ excludes every folder whose name ends in companion_notes, and ^LaTeX/drafts$ one folder exactly. Empty, the default, excludes nothing, so a link to a heading of another note is warned about as before.", Ctl::Text),
     ("", "Chapter ordering and inclusion", "", Ctl::Head),
     ("", "", "The notes in the notes folder, in the order of the PDF; a note added to the folder appears here as a chapter. Turn a note off to leave it out of the PDF (its .tex then starts with \\endinput, so a reference to it prints ??). Drag a chapter, or use its arrows, to move it; then right-click the notes folder and choose \"Apply ordering\", which numbers the notes in this order (renaming them through Obsidian, so every link follows) and puts the main file's \\input lines in the same order. Four notes have fixed names and places: preamble and title_page first, glossary and appendix last; the plugin makes any that is missing.", Ctl::Note),
@@ -342,6 +360,9 @@ const UI: &[Row] = &[
     ("backupsFolder", "Backups folder", "In the output folder.", Ctl::Text),
     ("", "Bibliography", "", Ctl::Head),
     ("bibFile", "Bibliography file", "The .bib whose authors a narrative citation (\\citet) prints, for the word counts: in the output folder, or an absolute path.", Ctl::Text),
+    ("", "Word document", "", Ctl::Head),
+    ("docx", "Also write a Word document", "After each successful full build, write the document as a Word file too (<main>.docx in the output folder), for a reader who needs .docx: the same text, numbers, references, citations and bibliography (IEEE) as the PDF, with Word's own headings, tables, equations and captions, and the contents and lists written out. Pictures are the PDFs LaTeX made of the TikZ pictures (Cache TikZ pictures), turned into images. The command \"Write the Word document\" and the notes folder's right-click menu write it at any time. Off, the default: only the PDF is made.", Ctl::Toggle),
+    ("docxTemplate", "Word template", "A Word document or template (.docx or .dotx) in the vault, such as one an institution provides: the Word file takes its styles, page setup, headers and footers, with the text left-aligned, no coloured text and lines spaced 1.5. Its own sample text is not kept. Empty, the default: the plugin's plain A4 layout.", Ctl::Text),
 ];
 
 /// The compile command, a few lines tall.
@@ -532,7 +553,7 @@ fn chapter_box(s: &JsValue) {
 async fn apply_ordering() {
     make_role_notes().await;
     let Some((renames, order_new, added)) = with(|a| {
-        let l = a.layout();
+        let l = a.folder_layout();
         let renames = l.renumber(&a.settings.chapter_order);
         let new_name = |o: &String| renames.iter().find(|(old, _)| old == o).map_or(o.clone(), |(_, n)| n.clone());
         let order_new: Vec<String> = l.ordered(&a.settings.chapter_order).iter().map(new_name).collect();
@@ -557,6 +578,7 @@ async fn apply_ordering() {
 /// The notes with fixed names that are missing from the notes folder, made with placeholders (user, 2026-10-27).
 async fn make_role_notes() {
     let Some((vault, folder, l)) = with(|a| (a.vault.clone(), vault_path(&a.settings.notes_folder), a.layout())) else { return };
+    // with a glossary note elsewhere in the vault (setting Glossary note), l.glossary is that note: none is made here
     let path = |name: &str| if folder.is_empty() { format!("{name}.md") } else { format!("{folder}/{name}.md") };
     let title_page = crate::starter::title_page_note();
     let notes: [(bool, &str, &str); 4] = [
@@ -695,6 +717,7 @@ pub fn start(plugin: JsValue, obs: JsValue, require: JsValue, _module: JsValue, 
         names: (0, Names::default()),
         glossary: Glossary::default(),
         glossary_used: None,
+        long_forms: HashMap::new(),
         pending: (false, false),
         preview: compile::Preview::default(),
         device: serde_wasm_bindgen::from_value(call!(get(&plugin, "app"), loadLocalStorage, crate::device::KEY)).unwrap_or_default(),
@@ -766,6 +789,7 @@ impl App {
         command("compile", "Compile now", f0(compile::start_whole));
         command("stop", "Stop the build", f0(compile::cancel));
         command("open-log", "Open the log", f0(open_log));
+        command("write-docx", "Write the Word document", f0(|| js::spawn(crate::word::write(true))));
         // Obsidian calls this at once when the layout is already ready (the plugin turned on later), that is inside this
         // borrow of the app, where `with` would do nothing: so the listening starts from a timer
         call!(get(&get(&p, "app"), "workspace"), onLayoutReady, f0(|| {
@@ -860,15 +884,52 @@ impl App {
                     call!(item, onClick, f0(|| js::spawn(apply_ordering())));
                     JsValue::UNDEFINED
                 }));
+                call!(menu, addItem, f1(|item| {
+                    call!(item, setTitle, "Write the Word document");
+                    call!(item, setIcon, "file-text");
+                    call!(item, onClick, f0(|| js::spawn(crate::word::write(true))));
+                    JsValue::UNDEFINED
+                }));
             }
             JsValue::UNDEFINED
         }));
     }
 
-    /// The folder's notes by role and the chapters in order (order.rs).
+    /// The document's notes by role and the chapters in order (order.rs): the notes folder's, with the glossary note
+    /// the setting names elsewhere in the vault, if it does.
     pub(crate) fn layout(&self) -> crate::order::Layout {
-        let stems: Vec<String> = self.notes.keys().map(|n| n.trim_end_matches(".md").to_string()).collect();
+        let mut l = self.folder_layout();
+        if let Some(path) = self.external_glossary() {
+            l.glossary = Some(note_stem(&path));
+        }
+        l
+    }
+
+    /// The notes folder's own notes by role (order.rs): what "Apply ordering" numbers and makes where missing. A
+    /// glossary note elsewhere in the vault is not among them.
+    pub(crate) fn folder_layout(&self) -> crate::order::Layout {
+        let external = self.external_glossary().map(|p| format!("{}.md", note_stem(&p)));
+        let stems: Vec<String> = self.notes.keys().filter(|n| Some(*n) != external.as_ref()).map(|n| n.trim_end_matches(".md").to_string()).collect();
         crate::order::Layout::of(&stems)
+    }
+
+    /// The glossary note's vault path (with .md) when the setting names a note outside the notes folder's fixed names.
+    pub(crate) fn external_glossary(&self) -> Option<String> {
+        let s = self.settings.glossary_note.trim();
+        s.contains('/').then(|| {
+            let p = vault_path(s);
+            if p.ends_with(".md") {
+                p
+            } else {
+                format!("{p}.md")
+            }
+        })
+    }
+
+    /// The acronyms note's vault path (with .md), if set.
+    pub(crate) fn acronyms_path(&self) -> Option<String> {
+        let s = vault_path(self.settings.acronyms_note.trim());
+        (!s.is_empty()).then(|| if s.ends_with(".md") { s } else { format!("{s}.md") })
     }
 
     /// The settings tab drawn again (after a change it shows), from a timer: Obsidian's display() calls back into the app.
@@ -881,6 +942,10 @@ impl App {
 
     /// A note's file name if `path` is a note of the folder (not in a subfolder, not left out).
     pub(crate) fn note_name(&self, path: &str) -> Option<String> {
+        // the glossary note the setting names elsewhere in the vault is read and converted with the folder's
+        if self.external_glossary().as_deref() == Some(path) {
+            return path.rsplit('/').next().map(String::from);
+        }
         let folder = vault_path(&self.settings.notes_folder);
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         // Markdown notes only (a PDF or picture in the folder is not a chapter), and never the folder's README
@@ -890,6 +955,10 @@ impl App {
 
     /// A note was saved (or created, or renamed into the folder): converted once its writes have settled.
     fn saved(&mut self, path: &str) {
+        if self.acronyms_path().as_deref() == Some(path) {
+            js::spawn(acronyms_saved());
+            return;
+        }
         if self.note_name(path).is_none() {
             return;
         }
@@ -938,6 +1007,7 @@ impl App {
             small_words: convert::words(&s.small_words),
             used_terms_only: true,
             excluded_notes: self.excluded_notes(),
+            long_forms: self.long_forms.clone(),
         }
     }
 
@@ -1164,7 +1234,7 @@ impl App {
         if let Ok(s) = serde_wasm_bindgen::from_value::<Settings>(o) {
             self.settings = s.fixed();
         }
-        self.pending.0 |= key == "notesFolder" || key == "ignore";
+        self.pending.0 |= key == "notesFolder" || key == "ignore" || key == "glossaryNote" || key == "acronymsNote";
         self.pending.1 |= RULE_KEYS.contains(&key);
         self.save();
         if key == "showUsedGlossary" || key == "showUsedAppendix" {
@@ -1317,7 +1387,7 @@ impl App {
     }
 
     /// The .bib, in the output folder or at an absolute path.
-    fn bib_place(&self) -> Place {
+    pub(crate) fn bib_place(&self) -> Place {
         let b = self.settings.bib_file.trim();
         if files::is_absolute(b) {
             Place::Disk(b.to_string())
@@ -1390,6 +1460,41 @@ async fn make_notes_folder() {
     with(|a| a.log(&line));
 }
 
+/// The last segment of a vault path without .md: the name links use (`Glossary/Terms.md` -> Terms).
+fn note_stem(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name).to_string()
+}
+
+/// The acronyms note's long forms (setting Acronyms note), empty without one.
+async fn read_acronyms() -> HashMap<String, String> {
+    let Some(path) = with(|a| a.acronyms_path()).flatten() else { return HashMap::new() };
+    match files::read(&Place::Vault(path.clone())).await {
+        Some(md) => convert::abbreviations(&md),
+        None => {
+            with(|a| a.log(&format!("warning: the acronyms note {path} is not in the vault (setting Acronyms note)")));
+            HashMap::new()
+        }
+    }
+}
+
+/// The acronyms note was saved: its long forms read again, and the glossary converted again if they changed.
+async fn acronyms_saved() {
+    let forms = read_acronyms().await;
+    let again = with(|a| {
+        if a.long_forms == forms {
+            return None;
+        }
+        a.long_forms = forms;
+        let note = format!("{}.md", a.glossary_note());
+        a.notes.get(&note).map(|md| (note, md.clone(), a.compiling()))
+    })
+    .flatten();
+    if let Some((note, md, building)) = again {
+        convert_note(&note, &md, building).await;
+    }
+}
+
 async fn load_notes(starting: bool) {
     let Some((vault, files)) = with(|a| (a.vault.clone(), Array::from(&call!(a.vault, getMarkdownFiles)))) else { return };
     let mut notes = BTreeMap::new();
@@ -1401,8 +1506,10 @@ async fn load_notes(starting: bool) {
             }
         }
     }
+    let acronyms = read_acronyms().await;
     let Some((log, notes_place, out, vault_name, base)) = with(|a| {
         a.notes = notes;
+        a.long_forms = acronyms;
         a.shown.loaded = true;
         a.refresh_usage(true);
         (a.out().join(&a.settings.log_file), Place::folder(&a.settings.notes_folder), a.out(), a.vault_name(), a.base())

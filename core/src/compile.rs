@@ -328,6 +328,10 @@ fn finish(gen: u32, result: Result<pipeline::Summary, String>) {
                 if sum.ok {
                     // the SyncTeX file read again and the PDF shown (scroll.rs), outside this borrow of the app
                     js::timeout(0.0, || js::spawn(crate::scroll::built()));
+                    // and the Word document written from the same output, if asked for (word.rs)
+                    if a.settings.docx {
+                        js::timeout(0.0, || js::spawn(crate::word::write(false)));
+                    }
                 }
                 if sum.ok {
                     Status::Compiled { at: crate::app::clock(), errors: sum.errors, undefined: sum.undefined }
