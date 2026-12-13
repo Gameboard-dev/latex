@@ -158,6 +158,13 @@ fn commands_lists_and_ids() {
 #[test]
 fn equations() {
     assert_eq!(conv("$$\ny = x\n$$\n\n^eq--model\n\n$$ z $$\n"), [r"\begin{equation}", "y = x", r"  \label{eq:model}", r"\end{equation}", r"\[", "z", r"\]"]);
+    // a display environment stands as it is, labelled inside
+    assert_eq!(conv("$$\n\\begin{align}\na &= b\n\\end{align}\n$$\n\n^eq--a\n"), [r"\begin{align}", "a &= b", r"  \label{eq:a}", r"\end{align}"]);
+    // an environment valid only inside maths (aligned) is wrapped, numbered or not; written bare, LaTeX stopped at it
+    // ("\begin{aligned} allowed only in math mode", 2026-12-13)
+    let aligned = "$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$\n";
+    assert_eq!(conv(&format!("{aligned}\n^eq--u\n")), [r"\begin{equation}", r"\begin{aligned}", r"a &= b \\", "c &= d", r"\end{aligned}", r"  \label{eq:u}", r"\end{equation}"]);
+    assert_eq!(conv(aligned), [r"\[", r"\begin{aligned}", r"a &= b \\", "c &= d", r"\end{aligned}", r"\]"]);
 }
 
 #[test]

@@ -340,6 +340,13 @@ pub fn block_id(label: &str) -> Result<String> {
     Ok(label.replace('_', "---").replace(':', "--"))
 }
 
+/// Whether a line opens a display-maths environment (equation, align, gather, multline, flalign, alignat, eqnarray,
+/// starred or not), which a `$$` block may hold as it is.
+fn display_env(line: &str) -> bool {
+    const ENVS: [&str; 7] = ["equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray"];
+    line.strip_prefix("\\begin{").and_then(|r| r.split('}').next()).is_some_and(|e| ENVS.contains(&e.trim_end_matches('*')))
+}
+
 /// The label a block id stands for: runs of one, two, three dashes are `-`, `:`, `_`.
 pub fn label_of(bid: &str) -> Result<String> {
     if !ID_RX.is_match(bid) {
@@ -1564,7 +1571,9 @@ pub fn md_to_tex_code(note: &str, md: &str, idx: &Index, o: &Options) -> Result<
                 j += 1;
             }
             let mut body: Vec<String> = l_[i + 1..j].iter().map(|x| x.to_string()).collect();
-            let mut env = body.first().is_some_and(|b| b.trim_start().starts_with("\\begin{"));
+            // a display environment of its own (align, gather ...) stands as it is; an environment valid only inside
+            // maths (aligned, gathered, cases ...) is wrapped like any other formula, or LaTeX stops at it
+            let mut env = body.first().is_some_and(|b| display_env(b.trim_start()));
             // the id after the block is its label, written into the LaTeX only (a \label in the note makes Obsidian's
             // MathJax report it "multiply defined" whenever the block is drawn again): a block without an environment
             // becomes a numbered equation
