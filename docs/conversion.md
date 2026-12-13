@@ -47,6 +47,7 @@ compiles `main.tex` from any chapter.
 | `___` | a divider, `% =====...` |
 | Callouts (`> [!info]- Notes` and their `> ` lines) | nothing |
 | Links to other notes (`[[Some note]]`) | nothing, together with the space before them and the commas that join a run of them |
+| Links to a note in an **Excluded folders** folder (`[[Companion#Heading\|↗]]`, `[[Companion#^block\|↗]]`) | nothing, with the space before them and no warning, whether they name the note, a heading or a block |
 | Links to Zotero (`[❝](zotero://...)`) | nothing |
 
 ## Headings and labels
@@ -226,6 +227,12 @@ The text of a program as its authors wrote it.
   in `s` `\glspl`; any other alias `\glslink{key}{alias}`. `\gls` prints the short form only, so write the long form
   once by hand where the term is introduced.
 - A link to an entry the glossary lacks is reported.
+- **Only the entries in use are defined.** The glossary's `.tex` holds the entries another note of the folder links to,
+  and the entries those entries link to, and so on; the rest are left out, unconverted, and raise no warnings. The
+  glossary can therefore hold many more entries than the document uses (other notes in the vault may link to them),
+  and an unused entry's text cannot break the build. When a saved note starts or stops using an entry, the glossary's
+  `.tex` is written again. A chapter turned off still counts as using its entries (they are defined, and not printed,
+  since the list prints only the entries the text uses).
 
 ## Warnings
 

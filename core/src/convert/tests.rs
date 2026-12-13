@@ -66,6 +66,32 @@ fn left_out() {
 }
 
 #[test]
+fn excluded_notes_left_out_silently() {
+    // a note in an excluded folder (author, 2026-11-15): a link to it, to a heading or to a block, leaves nothing and
+    // no warning, also after a run of evidence links; the same links without the setting warn or give \ref as before
+    let o = Options {
+        excluded_notes: ["Why methods fail", "LaTeX/4-literature_review_companion_notes/Why methods fail"].into_iter().map(String::from).collect(),
+        ..Options::default()
+    };
+    let run = |md: &str| conv_with("4-literature_review.md", &format!("{md}\n"), &o, &[]);
+    for (md, want) in [
+        ("under shift [[Why methods fail#Earlier methods|↗]].", "under shift."),
+        ("under shift [[Why methods fail#^l63|↗]].", "under shift."),
+        ("under shift [[Why methods fail|↗]].", "under shift."),
+        ("under shift [[LaTeX/4-literature_review_companion_notes/Why methods fail#Heading|↗]].", "under shift."),
+        ("under shift [[EV-0001]], [[EV-0002]] [[Why methods fail#Heading|↗]]. Next", "under shift. Next"),
+        ("under shift [[Why methods fail#Heading|↗]] [[EV-0001]], [[EV-0002]]. Next", "under shift. Next"),
+    ] {
+        let (lines, warn) = run(md);
+        assert_eq!(lines.join("\n"), want, "{md}");
+        assert!(warn.is_empty(), "{md}: {warn:?}");
+    }
+    // without the setting: a heading link warns, a block link gives \ref, as before
+    assert!(warnings("x [[Why methods fail#Heading|↗]].\n").iter().any(|w| w.contains("no labelled heading")));
+    assert_eq!(one("x [[Why methods fail#^l63|↗]]."), r"x \ref{l63}.");
+}
+
+#[test]
 fn citations() {
     assert_eq!(one("[@a1; @b2]"), r"\cite{a1, b2}");
     assert_eq!(one("[@a1;@b2]"), r"\cite{a1,b2}");
@@ -172,14 +198,62 @@ fn title_page() {
 #[test]
 fn glossary() {
     let g = "# FNRATE\n**Long form:** attack presentation classification error rate\n\nAttacks accepted.\n\n# Known Good Presentation\n^known-good\n\nNo attack.\n";
-    let (l, _) = conv_with("glossary.md", g, &Options::default(), &[]);
+    let (l, _) = conv_with("glossary.md", g, &Options::default(), &[("x.md", "[[glossary#FNRATE|FNRATE]], [[glossary#^known-good]]\n")]);
     assert_eq!(l, [r"\term{FNRATE}{FNRATE}{Attack Presentation Classification Error Rate}{Attacks accepted.}", r"\term[known good presentation]{knowngood}{Known Good Presentation}{}{No attack.}"]);
     let (l, w) = conv_with("x.md", "[[glossary#FNRATE|FNRATEs]], [[glossary#^known-good|Known good presentation]], [[glossary#FNRATE|the rate]], [[glossary#APCRR|APCRR]]\n", &Options::default(), &[("glossary.md", g)]);
     assert_eq!(l, [r"\glspl{FNRATE}, \Gls{knowngood}, \glslink{FNRATE}{the rate}, \gls{APCRR}"]);
     assert!(w[0].contains("no entry 'APCRR' in glossary.md"));
     let o = Options { glossary: "terms".into(), term: "entry".into(), ..Options::default() };
-    assert_eq!(conv_with("terms.md", "# AUC\nArea.\n", &o, &[]).0, [r"\entry{AUC}{AUC}{}{Area.}"]);
+    assert_eq!(conv_with("terms.md", "# AUC\nArea.\n", &o, &[("x.md", "The [AUC](terms.md#AUC).\n")]).0, [r"\entry{AUC}{AUC}{}{Area.}"]);
     assert_eq!(title_case("area under the curve of x-ray $y$", &Options::default().small_words), "Area Under the Curve of X-Ray $y$");
+}
+
+/// The glossary's .tex defines only the entries a chapter links to, and those a defined entry links to; an unused
+/// entry is neither converted nor warned about (author, 2026-11-07).
+#[test]
+fn glossary_only_used_terms() {
+    let g = "%% the entries %%\n\
+             # AUC\n**Long form:** area under the curve\n\nSee the [[glossary#^true-rate|true rate]].\n\n\
+             # True Rate\n^true-rate\n\nA rate; see [[glossary#Recall|Recall]].\n\n\
+             # Recall\nThe same.\n\n\
+             # Unused Term\n^unused-term\n\nSee [[Some note#No such heading]] and [[glossary#Orphan]].\n\n\
+             # Orphan\nOnly the unused entry links here.\n\n\
+             # MSE\n**Long form:** mean squared error\n\nIn a table.\n";
+    let chapter = "The [[glossary#AUC|AUC]].\n\n| a | b |\n|---|---|\n| [[glossary#MSE\\|MSE]] | 1 |\n";
+    let (l, w) = conv_with("glossary.md", g, &Options::default(), &[("3-introduction.md", chapter)]);
+    let keys: Vec<&str> = l.iter().filter_map(|x| x.strip_prefix(r"\term")).map(|x| x.split('{').nth(1).unwrap_or("").trim_end_matches('}')).collect();
+    assert_eq!(keys, ["AUC", "truerate", "recall", "MSE"], "{l:?}");
+    assert!(w.is_empty(), "an unused entry's link warned: {w:?}");
+    assert_eq!(l[0].trim_end(), "% the entries", "comments stay");
+    // the set the app compares to know when to write the glossary again
+    let notes = [("glossary.md", g), ("3-introduction.md", chapter)];
+    let idx = Index::new(notes, &Options::default());
+    assert_eq!(idx.used_terms().unwrap(), ["AUC", "MSE", "Recall", "True Rate"]);
+    assert_eq!(Index::new([("3-introduction.md", chapter)], &Options::default()).used_terms(), None, "no glossary note");
+    // off: every entry, and the unused entry's warning, as latex_sync.py
+    let all = Options { used_terms_only: false, ..Options::default() };
+    let (l, w) = conv_with("glossary.md", g, &all, &[("3-introduction.md", chapter)]);
+    assert_eq!(l.iter().filter(|x| x.starts_with(r"\term")).count(), 6);
+    assert!(w.iter().any(|x| x.contains("no labelled heading")), "{w:?}");
+}
+
+/// A link inside a comment does not reach the PDF, so it makes no entry used: a %%[note]%% in a used entry (the MAE
+/// entry's note linked ROC and PR, 2026-11-22), a comment over several lines, a chapter's %%[flag]%%, a code block.
+/// The entries defined are then those used.rs colours green.
+#[test]
+fn glossary_links_in_comments_do_not_count() {
+    let g = "# MAE\nThe mean absolute error.\n%%[note] Old wording: see [[glossary#ROC|ROC]] and [[glossary#PR|PR]].%%\n%%\n[[glossary#Spread|x]]\n%%\n\n\
+             # ROC\nA curve.\n\n# PR\nA curve.\n\n# Spread\nOver lines.\n\n# Flagged\nIn a flag.\n\n# Coded\nIn code.\n";
+    let chapter = "The [[glossary#MAE|MAE]]. %%[flag] or [[glossary#Flagged|this]]?%%\n```python\n# [[glossary#Coded|c]]\n```\n";
+    let (l, _) = conv_with("glossary.md", g, &Options::default(), &[("5-methodology.md", chapter)]);
+    let keys: Vec<&str> = l.iter().filter_map(|x| x.strip_prefix(r"\term")).map(|x| x.split('{').nth(1).unwrap_or("").trim_end_matches('}')).collect();
+    assert_eq!(keys, ["MAE"], "{l:?}");
+    let idx = Index::new([("glossary.md", g), ("5-methodology.md", chapter)], &Options::default());
+    assert_eq!(idx.used_terms().unwrap(), ["MAE"]);
+    // the same set as the colours and used-items.json
+    let notes = [crate::used::Note { stem: "glossary", text: g, included: true }, crate::used::Note { stem: "5-methodology", text: chapter, included: true }];
+    let u = crate::used::usage(&notes, Some("glossary"), None, true, false);
+    assert_eq!(u.terms.keys().collect::<Vec<_>>(), ["MAE"]);
 }
 
 #[test]

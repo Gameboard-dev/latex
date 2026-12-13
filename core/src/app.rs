@@ -36,6 +36,9 @@ const SETTLE_MS: f64 = 400.0;
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub notes_folder: String,
+    /// A regular expression over the paths of folders whose notes are never part of the document (notes that explain
+    /// a chapter in more depth): a chapter's link to one is left out without a warning. Empty excludes nothing.
+    pub exclude_folders: String,
     /// A vault folder, or an absolute path (desktop only).
     pub output_folder: String,
     pub main_file: String,
@@ -88,6 +91,10 @@ pub struct Settings {
     pub build_log: String,
     pub stamp_updated: bool,
     pub updated_property: String,
+    /// Colour the glossary's entry headings in Obsidian by whether a note in the PDF links to them (shown.rs).
+    pub show_used_glossary: bool,
+    /// Colour the appendix's section headings in Obsidian by whether another note in the PDF refers to them (shown.rs).
+    pub show_used_appendix: bool,
     pub backups: bool,
     pub backups_folder: String,
     pub wordcount_property: String,
@@ -127,6 +134,7 @@ impl Default for Settings {
         let o = Options::default();
         Settings {
             notes_folder: "LaTeX".into(),
+            exclude_folders: String::new(),
             output_folder: "LaTeX/compiled".into(),
             main_file: o.main,
             tex_names: String::new(),
@@ -159,6 +167,8 @@ impl Default for Settings {
             build_log: ".latex-sync-build.log".into(),
             stamp_updated: true,
             updated_property: o.updated,
+            show_used_glossary: false,
+            show_used_appendix: false,
             backups: true,
             backups_folder: ".sync-backups".into(),
             wordcount_property: o.wordcount,
@@ -268,6 +278,9 @@ pub struct App {
     count_rules: Rules,
     names: (u64, Names),
     glossary: Glossary,
+    /// The glossary entries in use when the glossary's .tex was last written (Index::used_terms): a chapter whose save
+    /// changes them has the glossary written again, since its .tex defines only those (None: not written this session).
+    glossary_used: Option<Vec<String>>,
     /// Settings changed since data.json was last written: the notes to read again, the word-count rules to rebuild.
     pending: (bool, bool),
     /// The fast preview's slot (compile.rs).
@@ -276,6 +289,8 @@ pub struct App {
     pub device: crate::device::Device,
     /// The settings tab, drawn again after the chapters are renamed.
     tab: JsValue,
+    /// The colours of the glossary's and the appendix's headings in Obsidian, and the editors showing them (shown.rs).
+    pub(crate) shown: crate::shown::Shown,
 }
 
 thread_local! {
@@ -292,6 +307,7 @@ const UI: &[Row] = &[
     ("", "", "The notes are written for the example preamble (its commands for the title page, the glossary, the word counts and listings); a notes folder without a preamble note gets a copy of it. A preamble of your own must define the same commands (README: Conventions). The example: ", Ctl::Link(EXAMPLE_PREAMBLE)),
     ("", "Folders and files", "", Ctl::Head),
     ("notesFolder", "Notes folder", "The folder in the vault whose notes are the document's parts (its subfolders are not read).", Ctl::Text),
+    ("excludeFolders", "Excluded folders", "Folders of notes that are never part of the document, such as notes that explain a chapter in more depth. A chapter may link to them anywhere (to a note, a heading or a block), and each such link is left out of the PDF without a warning. Written as a regular expression, matched against the path in the vault of every folder a note is in: companion_notes$ excludes every folder whose name ends in companion_notes, and ^LaTeX/drafts$ one folder exactly. Empty, the default, excludes nothing, so a link to a heading of another note is warned about as before.", Ctl::Text),
     ("", "Chapter ordering and inclusion", "", Ctl::Head),
     ("", "", "The notes in the notes folder, in the order of the PDF; a note added to the folder appears here as a chapter. Turn a note off to leave it out of the PDF (its .tex then starts with \\endinput, so a reference to it prints ??). Drag a chapter, or use its arrows, to move it; then right-click the notes folder and choose \"Apply ordering\", which numbers the notes in this order (renaming them through Obsidian, so every link follows) and puts the main file's \\input lines in the same order. Four notes have fixed names and places: preamble and title_page first, glossary and appendix last; the plugin makes any that is missing.", Ctl::Note),
     ("", "", "", Ctl::Custom(chapter_box)),
@@ -320,6 +336,8 @@ const UI: &[Row] = &[
     ("", "Notes and chapters", "", Ctl::Head),
     ("stampUpdated", "Stamp the last change", "Set a note's last-updated property (below) to the time whenever its text changes; the chapter's first line shows it.", Ctl::Toggle),
     ("updatedProperty", "Last-updated property", "", Ctl::Text),
+    ("showUsedGlossary", "Show used glossary items", "In the glossary note, colour each entry's heading green when a note in the PDF links to it, or when an entry in use links to it (the glossary prints both), and red when nothing does, so that entries the document never uses stand out. Hover over a heading to see which notes link to it. A chapter turned off above does not count, nor does a link inside a %% comment %% or a code block. Only Obsidian's view changes: the note's text, its LaTeX and the PDF stay as they are. Off, the default: headings keep the theme's colour.", Ctl::Toggle),
+    ("showUsedAppendix", "Show used appendix items", "In the appendix note, colour each section heading that has a label line under it, after ^startappendices: green when another note in the PDF refers to the section, to its heading or to a table, figure or equation in it, or to one of its subsections; red when none does. The appendix's references to itself do not count, and the glossary's count only from entries in use. Hover over a heading to see where it is referred to from. Only Obsidian's view changes. Off, the default: headings keep the theme's colour.", Ctl::Toggle),
     ("backups", "Keep a .tex edited by hand", "Before overwriting a .tex that was changed outside its note, copy it into the backups folder.", Ctl::Toggle),
     ("backupsFolder", "Backups folder", "In the output folder.", Ctl::Text),
     ("", "Bibliography", "", Ctl::Head),
@@ -653,6 +671,7 @@ impl Handle {
 #[wasm_bindgen]
 pub fn start(plugin: JsValue, obs: JsValue, require: JsValue, _module: JsValue, _glue: String) -> Handle {
     let vault = get(&get(&plugin, "app"), "vault");
+    let (plugin_js, require_js) = (plugin.clone(), require.clone());
     let app = App {
         adapter: get(&vault, "adapter"),
         require: require.dyn_into::<Function>().ok(),
@@ -675,15 +694,19 @@ pub fn start(plugin: JsValue, obs: JsValue, require: JsValue, _module: JsValue, 
         count_rules: Rules::default(),
         names: (0, Names::default()),
         glossary: Glossary::default(),
+        glossary_used: None,
         pending: (false, false),
         preview: compile::Preview::default(),
         device: serde_wasm_bindgen::from_value(call!(get(&plugin, "app"), loadLocalStorage, crate::device::KEY)).unwrap_or_default(),
         tab: JsValue::UNDEFINED,
+        shown: Default::default(),
         plugin,
         obs,
         vault,
     };
     APP.with(|a| *a.borrow_mut() = Some(app));
+    // during onload, outside the app's state (Obsidian API traps: editor extensions are registered synchronously)
+    crate::shown::register(&plugin_js, &require_js);
     js::spawn(async {
         let Some(plugin) = with(|a| a.plugin.clone()) else { return };
         let data = js::wait(call!(plugin, loadData)).await.unwrap_or(JsValue::NULL);
@@ -790,6 +813,7 @@ impl App {
                 if let Some(name) = a.note_name(&str(&get(&file, "path"))) {
                     a.notes.remove(&name);
                     a.sync.maps.remove(&name);
+                    a.refresh_usage(false);
                 }
             });
             JsValue::UNDEFINED
@@ -799,6 +823,7 @@ impl App {
                 if let Some(name) = a.note_name(&str(&old)) {
                     a.notes.remove(&name);
                     a.sync.maps.remove(&name);
+                    a.refresh_usage(false);
                 }
                 let path = str(&get(&file, "path"));
                 a.saved(&path);
@@ -911,7 +936,49 @@ impl App {
             wrap_chars: s.wrap_chars.max(0.0) as usize,
             small_from: s.small_from.max(1.0) as usize,
             small_words: convert::words(&s.small_words),
+            used_terms_only: true,
+            excluded_notes: self.excluded_notes(),
         }
+    }
+
+    /// The link targets of the notes in the folders "Excluded folders" matches: each note's vault path and its bare
+    /// name, without .md. A bare name that a note of the notes folder also has is not included, so a link to that
+    /// chapter is never taken for one to an excluded note. An invalid expression excludes nothing.
+    fn excluded_notes(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let pattern = self.settings.exclude_folders.trim();
+        if pattern.is_empty() {
+            return out;
+        }
+        let Ok(re) = regex_lite::Regex::new(pattern) else {
+            return out;
+        };
+        let folder = vault_path(&self.settings.notes_folder);
+        let mut chapters = Vec::new();
+        for f in Array::from(&call!(self.vault, getMarkdownFiles)).iter() {
+            let path = str(&get(&f, "path"));
+            let Some(stem) = path.strip_suffix(".md") else { continue };
+            let (dir, name) = stem.rsplit_once('/').unwrap_or(("", stem));
+            if dir == folder {
+                chapters.push(name.to_string());
+            }
+            let mut ancestor = String::new();
+            let excluded = dir.split('/').filter(|p| !p.is_empty()).any(|p| {
+                if !ancestor.is_empty() {
+                    ancestor.push('/');
+                }
+                ancestor.push_str(p);
+                re.is_match(&ancestor)
+            });
+            if excluded {
+                out.insert(stem.to_string());
+                out.insert(name.to_string());
+            }
+        }
+        for c in &chapters {
+            out.remove(c);
+        }
+        out
     }
 
     pub fn vault_name(&self) -> String {
@@ -1100,6 +1167,9 @@ impl App {
         self.pending.0 |= key == "notesFolder" || key == "ignore";
         self.pending.1 |= RULE_KEYS.contains(&key);
         self.save();
+        if key == "showUsedGlossary" || key == "showUsedAppendix" {
+            self.refresh_usage(true);
+        }
         if key == "syncScroll" && self.settings.sync_scroll {
             js::timeout(0.0, || js::spawn(scroll::enable()));
         }
@@ -1120,6 +1190,7 @@ impl App {
             self.settings.left_out.push(base);
         }
         self.save();
+        self.refresh_usage(false);
         let name = format!("{stem}.md");
         if let Some(md) = self.notes.get(&name).cloned() {
             js::timeout(0.0, move || js::spawn(toggled(name, md)));
@@ -1332,6 +1403,8 @@ async fn load_notes(starting: bool) {
     }
     let Some((log, notes_place, out, vault_name, base)) = with(|a| {
         a.notes = notes;
+        a.shown.loaded = true;
+        a.refresh_usage(true);
         (a.out().join(&a.settings.log_file), Place::folder(&a.settings.notes_folder), a.out(), a.vault_name(), a.base())
     }) else {
         return;
@@ -1376,6 +1449,7 @@ async fn handle(path: String) {
     }
     let Some(building) = with(|a| {
         a.notes.insert(name.clone(), md.clone());
+        a.refresh_usage(false);
         a.compiling()
     }) else {
         return;
@@ -1409,7 +1483,11 @@ async fn convert_note(name: &str, md: &str, building: bool) -> bool {
         let before = std::mem::replace(&mut a.status, Status::Converting { note: name.to_string(), tex: tex.clone() });
         a.show();
         let o = a.options();
-        (Index::new(a.notes.iter().map(|(n, t)| (n.as_str(), t.as_str())), &o), o, tex, a.out(), a.settings.clone(), before, a.left_out(name))
+        let idx = Index::new(a.notes.iter().map(|(n, t)| (n.as_str(), t.as_str())), &o);
+        if name.trim_end_matches(".md") == o.glossary {
+            a.glossary_used = idx.used_terms();
+        }
+        (idx, o, tex, a.out(), a.settings.clone(), before, a.left_out(name))
     }) else {
         return false;
     };
@@ -1508,6 +1586,19 @@ async fn convert_note(name: &str, md: &str, building: bool) -> bool {
         recount_all().await;
     }
     write_counts().await;
+    // a chapter that starts or stops using a glossary entry: the glossary's .tex, which defines only the entries in
+    // use, is written again (once: the glossary's own conversion records the set)
+    if !glossary {
+        let again = with(|a| {
+            let note = format!("{}.md", o.glossary);
+            let md = a.notes.get(&note)?;
+            (a.glossary_used != idx.used_terms()).then(|| (note, md.clone()))
+        })
+        .flatten();
+        if let Some((note, md)) = again {
+            Box::pin(convert_note(&note, &md, building)).await;
+        }
+    }
     true
 }
 

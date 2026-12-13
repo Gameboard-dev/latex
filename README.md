@@ -197,7 +197,7 @@ The full rules are in [docs/conversion.md](docs/conversion.md). The most used co
 | `[@key]`, `[@key, p. 27]` | `\cite{key}`, `\cite[p.~27]{key}` |
 | `[@a; @b]`, `[see @a, p. 2]` | `\cite{a, b}`, `\cite[see][p.~2]{a}` |
 | `@key`, `@key [p. 4]` | `\citet{key}`, `\citet[p.~4]{key}` |
-| `[[glossary#API\|API]]` | `\gls{API}` (`\Gls`, `\glspl` for a capitalised or plural alias) |
+| `[[glossary#API\|API]]` | `\gls{API}` (`\Gls`, `\glspl` for a capitalised or plural alias); the glossary defines only the entries linked to |
 | `*x*`, `**x**`, `` `x` `` | `\emph{x}`, `\textbf{x}`, `\texttt{x}` |
 | `^[note text]` | `\footnote{note text}` |
 | `[text](https://...)` | `\href{https://...}{text}` |
@@ -231,6 +231,7 @@ The settings tab has a link to this README at the top.
 | Setting | Default | Description |
 | --- | --- | --- |
 | Notes folder | `LaTeX` | The folder whose notes are the document (subfolders are not read). The output folder is always its `compiled` subfolder, and the main file is always `main.tex`. |
+| Excluded folders | empty | A regular expression over the paths of folders whose notes are never part of the document, such as notes that explain a chapter in more depth. A chapter's link to a note in a matching folder (to the note, a heading or a block) is left out without a warning. `companion_notes$` matches every folder whose name ends in `companion_notes`; `^LaTeX/drafts$` one folder exactly. Empty excludes nothing. |
 
 **Chapter ordering and inclusion**
 
@@ -277,8 +278,12 @@ not in the vault's `data.json`. A synced vault or a browser therefore never choo
 | --- | --- | --- |
 | Stamp the last change | on | Set the last-updated property to the current time whenever a note's text changes. |
 | Last-updated property | `last_updated` | The property that holds the stamp. |
+| Show used glossary items | off | In the glossary note, each entry's heading is green when a note in the PDF links to it (or an entry in use links to it, since the glossary prints both) and red when nothing does; hovering over it says which notes link to it. A chapter turned off, and a link inside a `%% comment %%` or a code block, do not count. Only Obsidian's view changes (Live Preview, Source mode and Reading view): the note, its `.tex` and the PDF stay as they are. |
+| Show used appendix items | off | In the appendix note, each heading after `^startappendices` with a label line under it is green when another note in the PDF refers to it: to its heading, to a table, figure or equation in it, or to one of its subsections. It is red when none does. The appendix's references to itself do not count, and the glossary's count only from entries in use. Only Obsidian's view changes. |
 | Keep a .tex edited by hand | on | Copy a `.tex` changed outside its note to the backups folder before overwriting it. |
 | Backups folder | `.sync-backups` | In the output folder. |
+
+Whether or not the colours are shown, the plugin keeps `used-items.json` in the output folder: every glossary entry and appendix section with its heading, its line in the note (from 1, as last saved), whether it is used, and the notes that refer to it (`from`) or the items through which it is used (`through`), one item to a line. It is rewritten only when that changes, for scripts and assistants that read the notes from outside Obsidian; the notes themselves are never changed.
 
 **Bibliography**
 

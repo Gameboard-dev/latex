@@ -83,6 +83,15 @@ pub struct Options {
     pub small_from: usize,
     /// Words an acronym's long form keeps in lower case (title case).
     pub small_words: Vec<String>,
+    /// The glossary's .tex defines only the entries the other notes use (Index::used_terms), so an unused entry's
+    /// text is never converted and raises no warning (author, 2026-11-07). Off, it defines every entry, as
+    /// latex_sync.py did (tests/python.rs).
+    pub used_terms_only: bool,
+    /// The link targets (vault paths and bare names, without .md) of the notes in folders the setting "Excluded
+    /// folders" matches, such as notes that explain a chapter in more depth: a link to one is left out silently, with
+    /// or without a heading or block (author, 2026-11-15). The plugin fills it from the vault; empty, nothing is
+    /// excluded.
+    pub excluded_notes: HashSet<String>,
 }
 
 /// A comma-separated setting as its items.
@@ -119,6 +128,8 @@ impl Default for Options {
             wrap_chars: 20,
             small_from: 6,
             small_words: words(DEFAULT_SMALL_WORDS),
+            used_terms_only: true,
+            excluded_notes: HashSet::new(),
         }
     }
 }
@@ -446,18 +457,80 @@ pub struct Index {
     /// A link target in the glossary note ("FNRATE", "^known-good") -> its entry's heading, in the note's order.
     glossary: Vec<(String, String)>,
     commands: HashSet<String>,
+    /// The glossary entries (headings) the other notes use: those they link to, then those a used entry links to, and
+    /// so on. None when the folder has no glossary note.
+    used_terms: Option<HashSet<String>>,
+}
+
+/// Every link in a text to a heading or a block, as (note, what follows the `#`), both trimmed, the note empty for a
+/// link within the note: wikilinks [[note#Heading|...]] (a table's `\|` too) and Markdown links
+/// [..](note.md#%5Eblock), percent-decoded and without .md, as Inline::link reads them.
+pub(crate) fn link_targets(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut add = |note: &str, sub: &str| {
+        if !sub.trim().is_empty() {
+            out.push((note.trim().to_string(), sub.trim().to_string()));
+        }
+    };
+    let mut rest = text;
+    while let Some(p) = rest.find("[[") {
+        let after = &rest[p + 2..];
+        let Some(e) = after.find("]]") else { break };
+        let target = after[..e].split('|').next().unwrap_or("").trim_end_matches('\\');
+        if let Some((note, sub)) = target.split_once('#') {
+            add(note, sub);
+        }
+        rest = &after[e + 2..];
+    }
+    let mut rest = text;
+    while let Some(p) = rest.find("](") {
+        let after = &rest[p + 2..];
+        let Some(e) = after.find(')') else { break };
+        let url = &after[..e];
+        if !URL_SCHEME.is_match(url) {
+            if let Some((note, sub)) = url.split_once('#') {
+                let note = percent(note);
+                add(note.strip_suffix(".md").unwrap_or(&note), &percent(sub));
+            }
+        }
+        rest = &after[e + 1..];
+    }
+    out
+}
+
+/// The glossary entries a text links to, as the links name them ("FNRATE", "^known-good"): [[glossary#FNRATE|...]],
+/// [..](glossary.md#%5Eknown-good).
+fn glossary_targets(text: &str, glossary: &str) -> Vec<String> {
+    link_targets(text).into_iter().filter(|(note, _)| note == glossary).map(|(_, sub)| sub).collect()
 }
 
 impl Index {
     /// `notes`: (file name, text) of every note in the folder.
     pub fn new<'a>(notes: impl IntoIterator<Item = (&'a str, &'a str)>, o: &Options) -> Index {
         let mut idx = Index { commands: o.commands.iter().cloned().collect(), ..Index::default() };
+        // the glossary links of the notes other than the glossary, and of each entry (by heading)
+        let (mut used_targets, mut entry_targets): (Vec<String>, HashMap<String, Vec<String>>) = (Vec::new(), HashMap::new());
+        let mut has_glossary = false;
         for (name, text) in notes {
             let text = text.replace("\r\n", "\n");
             let stem = name.strip_suffix(".md").unwrap_or(name);
             let lines: Vec<&str> = text.split('\n').collect();
+            // the links that reach the PDF: none inside %% comments %% (a [note] in an entry, a [flag] in a chapter) or
+            // code blocks, as used.rs reads them, so that the entries defined and the green and red headings agree
+            let shown = crate::used::visible(&text);
             if stem == o.glossary {
+                has_glossary = true;
                 idx.glossary_entries(&lines);
+                let mut heading: Option<String> = None;
+                for l in shown.split('\n') {
+                    if let Some(m) = ENTRY.captures(l) {
+                        heading = Some(m[1].to_string());
+                    } else if let Some(h) = &heading {
+                        entry_targets.entry(h.clone()).or_default().extend(glossary_targets(l, &o.glossary));
+                    }
+                }
+            } else {
+                used_targets.extend(glossary_targets(&shown, &o.glossary));
             }
             if stem == o.preamble {
                 idx.commands.extend(DEFINED.captures_iter(&text).map(|c| c[1].to_string()));
@@ -472,7 +545,39 @@ impl Index {
                 }
             }
         }
+        if has_glossary {
+            let mut used = HashSet::new();
+            let mut todo: Vec<String> = used_targets.iter().filter_map(|t| idx.entry_of(t)).collect();
+            while let Some(h) = todo.pop() {
+                if used.insert(h.clone()) {
+                    todo.extend(entry_targets.get(&h).into_iter().flatten().filter_map(|t| idx.entry_of(t)));
+                }
+            }
+            idx.used_terms = Some(used);
+        }
         idx
+    }
+
+    /// The heading of the glossary entry a link names ("FNRATE" by heading, "^known-good" by id, matched by its letters
+    /// and digits as Inline::link matches it), if there is one.
+    pub(crate) fn entry_of(&self, target: &str) -> Option<String> {
+        match target.strip_prefix('^') {
+            Some(id) => {
+                let key = gloss_key("", Some(id));
+                self.glossary.iter().find(|(t, _)| t.starts_with('^') && gloss_key("", Some(&t[1..])) == key).map(|(_, h)| h.clone())
+            }
+            None => self.glossary.iter().find(|(t, _)| t == target).map(|(_, h)| h.clone()),
+        }
+    }
+
+    /// The glossary entries in use (their headings, sorted), or None without a glossary note: when it changes, the
+    /// glossary's .tex must be written again (app.rs).
+    pub fn used_terms(&self) -> Option<Vec<String>> {
+        self.used_terms.as_ref().map(|u| {
+            let mut v: Vec<String> = u.iter().cloned().collect();
+            v.sort();
+            v
+        })
     }
 
     /// The glossary's "# heading" lines and the "^id" line under each. latex_sync.py reads them with one multi-line
@@ -652,6 +757,10 @@ impl Inline<'_> {
     fn link(&mut self, inner: &str) -> String {
         let (target, alias) = inner.split_once('|').unwrap_or((inner, ""));
         let (note, sub) = target.split_once('#').unwrap_or((target, ""));
+        let target_note = note.trim().trim_end_matches(".md");
+        if !target_note.is_empty() && self.o.excluded_notes.contains(target_note) {
+            return String::new(); // a note in an excluded folder (a companion note): left out, heading or block alike
+        }
         if sub.is_empty() {
             return String::new(); // a link to another note: evidence, left out
         }
@@ -1731,14 +1840,23 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
         id: Option<String>,
         long: Option<String>,
         printed: Option<String>,
+        /// How many warnings there were when the entry began: an unused entry's are taken back.
+        warned: usize,
     }
     let (note, o) = (c.note, c.o);
     let mut out: Vec<String> = Vec::new();
     let mut entry: Option<Entry> = None;
     let (mut in_math, mut maths): (bool, Vec<String>) = (false, Vec::new()); // a $$ block in an entry: its lines
+    // the entries no other note uses are left out, with their warnings (their comments stay)
+    let idx: &Index = c.idx;
+    let used = idx.used_terms.as_ref().filter(|_| o.used_terms_only);
 
     let flush = |entry: &mut Option<Entry>, c: &mut Md, out: &mut Vec<String>| {
         let Some(e) = entry.take() else { return };
+        if used.is_some_and(|u| !u.contains(&e.heading)) {
+            c.warn.truncate(e.warned);
+            return;
+        }
         if e.desc.is_empty() {
             c.w(format!("{note}: the entry {} has no description", repr(&e.heading)));
         }
@@ -1770,7 +1888,7 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
         let id = entry.as_ref().filter(|e| e.desc.is_empty() && e.long.is_none()).and_then(|_| ID_LINE.captures(l));
         if let Some(m) = ENTRY.captures(l) {
             flush(&mut entry, c, &mut out);
-            entry = Some(Entry { heading: m[1].to_string(), at: k, ..Entry::default() });
+            entry = Some(Entry { heading: m[1].to_string(), at: k, warned: c.warn.len(), ..Entry::default() });
         } else if let Some(id) = id {
             entry.as_mut().unwrap().id = Some(id[1].to_string()); // ^known-good under the heading: the short name links use
         } else if let Some(cm) = COMMENT_LINE.captures(l) {

@@ -21,6 +21,17 @@
   cursor: grab;
 }
 
+/* Show used glossary items, Show used appendix items (shown.rs): a heading of the glossary or the appendix in green when
+   a note in the PDF refers to it, in red when none does. Obsidian's view only (Live Preview and Source mode: the
+   heading's line, its # marks included; Reading view: the heading). */
+.latex-item-used { --latex-item-colour: var(--color-green); }
+.latex-item-unused { --latex-item-colour: var(--color-red); }
+.markdown-source-view.mod-cm6 .cm-line:is(.latex-item-used, .latex-item-unused),
+.markdown-source-view.mod-cm6 .cm-line:is(.latex-item-used, .latex-item-unused) .cm-header,
+.markdown-rendered :is(h1, h2, h3, h4, h5, h6):is(.latex-item-used, .latex-item-unused) {
+  color: var(--latex-item-colour);
+}
+
 /* The compile command's text area in the settings tab, under its description rather than beside it. */
 .setting-item.latex-command {
   flex-wrap: wrap;

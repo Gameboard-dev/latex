@@ -35,7 +35,8 @@ const DEPARTED: [&str; 1] = ["fences"];
 #[test]
 fn fixtures() {
     let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures.json")).unwrap()).unwrap();
-    let o = Options::default();
+    // the script defined every glossary entry; the plugin defines only the used ones (convert/tests.rs tests that)
+    let o = Options { used_terms_only: false, ..Options::default() };
     let mut failed = Vec::new();
     for c in &cases {
         let name = c["name"].as_str().unwrap();
@@ -73,7 +74,7 @@ fn real_notes() {
     let summary: Value = serde_json::from_str(&fs::read_to_string(Path::new(&expected).join("summary.json")).unwrap()).unwrap();
     let names: Vec<String> = summary.as_object().unwrap().keys().cloned().collect();
     let notes: Vec<(String, String)> = names.iter().map(|n| (n.clone(), fs::read_to_string(Path::new(&notes_dir).join(n)).unwrap())).collect();
-    let o = Options::default();
+    let o = Options { used_terms_only: false, ..Options::default() };
     let idx = index_of(&notes, &o);
     let mut failed = Vec::new();
     for (name, md) in &notes {
