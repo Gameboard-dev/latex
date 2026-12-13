@@ -197,12 +197,12 @@ fn title_page() {
 
 #[test]
 fn glossary() {
-    let g = "# FNRATE\n**Long form:** attack presentation classification error rate\n\nAttacks accepted.\n\n# Known Good Presentation\n^known-good\n\nNo attack.\n";
-    let (l, _) = conv_with("glossary.md", g, &Options::default(), &[("x.md", "[[glossary#FNRATE|FNRATE]], [[glossary#^known-good]]\n")]);
-    assert_eq!(l, [r"\term{FNRATE}{FNRATE}{Attack Presentation Classification Error Rate}{Attacks accepted.}", r"\term[known good presentation]{knowngood}{Known Good Presentation}{}{No attack.}"]);
-    let (l, w) = conv_with("x.md", "[[glossary#FNRATE|FNRATEs]], [[glossary#^known-good|Known good presentation]], [[glossary#FNRATE|the rate]], [[glossary#APCRR|APCRR]]\n", &Options::default(), &[("glossary.md", g)]);
-    assert_eq!(l, [r"\glspl{FNRATE}, \Gls{knowngood}, \glslink{FNRATE}{the rate}, \gls{APCRR}"]);
-    assert!(w[0].contains("no entry 'APCRR' in glossary.md"));
+    let g = "# RMSE\n**Long form:** root mean squared error\n\nThe root of the mean squared error.\n\n# Ground Truth Label\n^ground-truth\n\nThe true class.\n";
+    let (l, _) = conv_with("glossary.md", g, &Options::default(), &[("x.md", "[[glossary#RMSE|RMSE]], [[glossary#^ground-truth]]\n")]);
+    assert_eq!(l, [r"\term{RMSE}{RMSE}{Root Mean Squared Error}{The root of the mean squared error.}", r"\term[ground truth label]{groundtruth}{Ground Truth Label}{}{The true class.}"]);
+    let (l, w) = conv_with("x.md", "[[glossary#RMSE|RMSEs]], [[glossary#^ground-truth|Ground truth label]], [[glossary#RMSE|the rate]], [[glossary#NRMSE|NRMSE]]\n", &Options::default(), &[("glossary.md", g)]);
+    assert_eq!(l, [r"\glspl{RMSE}, \Gls{groundtruth}, \glslink{RMSE}{the rate}, \gls{NRMSE}"]);
+    assert!(w[0].contains("no entry 'NRMSE' in glossary.md"));
     let o = Options { glossary: "terms".into(), term: "entry".into(), ..Options::default() };
     assert_eq!(conv_with("terms.md", "# AUC\nArea.\n", &o, &[("x.md", "The [AUC](terms.md#AUC).\n")]).0, [r"\entry{AUC}{AUC}{}{Area.}"]);
     assert_eq!(title_case("area under the curve of x-ray $y$", &Options::default().small_words), "Area Under the Curve of X-Ray $y$");

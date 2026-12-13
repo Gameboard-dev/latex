@@ -56,7 +56,7 @@ tex: glossary.tex
 ---
 %% A comment.%%
 
-# FNRATE
+# RMSE
 **Long form:** signal connection classification error rate
 
 The proportion of signals accepted.
@@ -68,7 +68,7 @@ The proportion of signals accepted.
 A distance between two distributions.
 
 # Known Good Connection
-^known-good
+^ground-truth
 
 A connection with no attempt to interfere.
 """
@@ -179,10 +179,10 @@ case("hinted table", "3-introduction.md", table.replace("\n| Fruit |", "\n%%[col
 case("sized table", "3-introduction.md", table.replace("\n| Fruit |", "\n%%[size] footnotesize%%\n\n| Fruit |"))
 case("bad size", "3-introduction.md", table.replace("\n| Fruit |", "\n%%[size] huge%%\n\n| Fruit |"), rt=False)
 case("tag caption", "3-introduction.md", table.replace("Table: The fruit of the season, adapted from @doe2024.\n\n^tab--three---class",
-                                                    "^tab--three---class\n\n((<tag|Table)) The fruit, with \\| and [FNRATE](glossary.md#FNRATE) $x|y$."),
+                                                    "^tab--three---class\n\n((<tag|Table)) The fruit, with \\| and [RMSE](glossary.md#RMSE) $x|y$."),
      others=[("glossary.md", GLOSS)])
 case("caption with pipe", "3-introduction.md", table.replace("Table: The fruit of the season, adapted from @doe2024.\n\n^tab--three---class",
-                                                          "^tab--three---class\n\n((<tag|Table)) The [[glossary#FNRATE|FNRATE]]."), others=[("glossary.md", GLOSS)], rt=False)
+                                                          "^tab--three---class\n\n((<tag|Table)) The [[glossary#RMSE|RMSE]]."), others=[("glossary.md", GLOSS)], rt=False)
 case("table without caption or alignment", "5-methodology.md", "| a | b |\n| c | d | e |\n\nText.\n", rt=False)
 case("six columns", "5-methodology.md", "| a | b | c | d | e | f |\n| - | - | - | - | - | - |\n| 1 | 2 | 3 | 4 | 5 |\n\n^tab--six\n\n((<tag|Caption|#000000|#ffffff)) Six.\n")
 case("table caption without id", "5-methodology.md", "| a |\n| --- |\n| 1 |\n\n((<tag|Table)) No id.\n", rt=False)
@@ -190,7 +190,7 @@ case("table caption without id", "5-methodology.md", "| a |\n| --- |\n| 1 |\n\n(
 labelled = """---
 tex: 3-introduction.tex
 ---
-- **RQ1** Does increasing the ratio increase \\gls{FNRATE}? ^rq1
+- **RQ1** Does increasing the ratio increase \\gls{RMSE}? ^rq1
 %% This is deliberately imprecise.%%
 - **H2a** _Null:_ It does not. _Alternative:_ It does. (RQ1) ^hyp2a
 
@@ -235,17 +235,17 @@ case("title page", "1-title_page.md", title)
 case("html placeholders", "9-appendix.md", "---\ntex: 9-appendices.tex\n---\n%% one \\term{<key>}{<name>}%%\nText <span style=\"color:red\">x</span> and `<code>`.\n"
      "```\n<inside fence>\n```\n<spanx> and <b>\n", rt=False)
 case("glossary", "glossary.md", GLOSS)
-case("glossary links", "5-methodology.md", "---\ntex: 5-methodology.tex\n---\nThe [[glossary#FNRATE|FNRATE]] and [[glossary#W1|W1]], [[glossary#^known-good|Known good connection]] "
-     "and [[glossary#FNRATE|FNRATEs]] and [[glossary#FNRATE|the error]] and [[glossary#^knowngood|known good connections]] and [[glossary#FNRATE]] "
-     "and [[glossary#APCR|APCR]] and [[glossary#^nope|x]] and [The FNRATE](glossary.md#FNRATE), [Known good connection](glossary#%5Eknown-good) and [W1](glossary.md#W1).\n",
+case("glossary links", "5-methodology.md", "---\ntex: 5-methodology.tex\n---\nThe [[glossary#RMSE|RMSE]] and [[glossary#W1|W1]], [[glossary#^ground-truth|Known good connection]] "
+     "and [[glossary#RMSE|RMSEs]] and [[glossary#RMSE|the error]] and [[glossary#^groundtruth|known good connections]] and [[glossary#RMSE]] "
+     "and [[glossary#APCR|APCR]] and [[glossary#^nope|x]] and [The RMSE](glossary.md#RMSE), [Known good connection](glossary#%5Eground-truth) and [W1](glossary.md#W1).\n",
      others=[("glossary.md", GLOSS)], rt=False)
-case("glossary links without a glossary", "5-methodology.md", "---\ntex: 5-methodology.tex\n---\nThe [[glossary#FNRATE|FNRATE]] and [[glossary#^x-y|x y]].\n", rt=False)
+case("glossary links without a glossary", "5-methodology.md", "---\ntex: 5-methodology.tex\n---\nThe [[glossary#RMSE|RMSE]] and [[glossary#^x-y|x y]].\n", rt=False)
 EQ = GLOSS.replace("The proportion of signals accepted.\n",
-                   "The proportion of signals accepted:\n\n$$\n\\mathrm{FNRATE}_s = \\frac{1}{N_s}\\sum_{i=1}^{N_s}(1-\\mathrm{Res}_i)\n$$\n\n"
+                   "The proportion of signals accepted:\n\n$$\n\\mathrm{RMSE}_s = \\frac{1}{N_s}\\sum_{i=1}^{N_s}(1-\\mathrm{Res}_i)\n$$\n\n"
                    "where $\\mathrm{Res}_i = 1$ for an signal decision.\n")
 case("glossary equations", "glossary.md", EQ)
 case("glossary edge cases", "glossary.md", "---\ntex: glossary.tex\n---\nText first.\n%% block\nmore\nend%%\n\n# Empty Entry\n\n# Spaced  \n\n\n^spaced-id\n\n"
-     "**Printed as:** \n\nDesc with [[glossary#FNRATE|FNRATE]].\n# Area Under the Curve of it\n**Long form:** x\n# AUC\n"
+     "**Printed as:** \n\nDesc with [[glossary#RMSE|RMSE]].\n# Area Under the Curve of it\n**Long form:** x\n# AUC\n"
      "**Long form:** area under the receiver-operating characteristic curve of the \\emph{x} and $y$\n\nA.\n$$\nstray\n$$\n", rt=False)
 cm = "---\ntex: 5-methodology.tex\n---\n___\n%% First line\nsecond line\n\nfourth%%\n%%[flag] for Obsidian%%\nText.\n"
 case("comment blocks", "5-methodology.md", cm)

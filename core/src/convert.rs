@@ -348,7 +348,7 @@ pub fn label_of(bid: &str) -> Result<String> {
     Ok(DASHES.replace_all(bid, |c: &regex_lite::Captures| ["-", ":", "_"][c[0].len() - 1]).into_owned())
 }
 
-/// The glossary key of an entry: its id's letters and digits when it has one (^known-good -> knowngood), otherwise its
+/// The glossary key of an entry: its id's letters and digits when it has one (^ground-truth -> groundtruth), otherwise its
 /// heading's, in lower case for a term (Domain Divergence -> domaindivergence) and as written for an acronym (NetIDS).
 pub fn gloss_key(heading: &str, bid: Option<&str>) -> String {
     if let Some(b) = bid.filter(|b| !b.is_empty()) {
@@ -362,12 +362,12 @@ pub fn gloss_key(heading: &str, bid: Option<&str>) -> String {
     }
 }
 
-/// FNRATE, NetIDS, W1: one word with a capital after its first letter, or a digit.
+/// RMSE, NetIDS, W1: one word with a capital after its first letter, or a digit.
 pub fn is_acronym(heading: &str) -> bool {
     !heading.contains(' ') && (heading.chars().skip(1).any(|c| c.is_ascii_uppercase()) || heading.chars().any(|c| c.is_ascii_digit()))
 }
 
-/// How the text prints an entry: an acronym as written, a term in lower case (Known Good Presentation -> known good ...).
+/// How the text prints an entry: an acronym as written, a term in lower case (Ground Truth Label -> ground truth label).
 fn in_text(heading: &str) -> String {
     if is_acronym(heading) {
         heading.to_string()
@@ -454,7 +454,7 @@ pub fn prop<'a>(props: &'a [(String, String)], key: &str) -> Option<&'a str> {
 pub struct Index {
     /// (note name without .md, heading text) -> label.
     headings: HashMap<(String, String), String>,
-    /// A link target in the glossary note ("FNRATE", "^known-good") -> its entry's heading, in the note's order.
+    /// A link target in the glossary note ("RMSE", "^ground-truth") -> its entry's heading, in the note's order.
     glossary: Vec<(String, String)>,
     commands: HashSet<String>,
     /// The glossary entries (headings) the other notes use: those they link to, then those a used entry links to, and
@@ -498,8 +498,8 @@ pub(crate) fn link_targets(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The glossary entries a text links to, as the links name them ("FNRATE", "^known-good"): [[glossary#FNRATE|...]],
-/// [..](glossary.md#%5Eknown-good).
+/// The glossary entries a text links to, as the links name them ("RMSE", "^ground-truth"): [[glossary#RMSE|...]],
+/// [..](glossary.md#%5Eground-truth).
 fn glossary_targets(text: &str, glossary: &str) -> Vec<String> {
     link_targets(text).into_iter().filter(|(note, _)| note == glossary).map(|(_, sub)| sub).collect()
 }
@@ -558,7 +558,7 @@ impl Index {
         idx
     }
 
-    /// The heading of the glossary entry a link names ("FNRATE" by heading, "^known-good" by id, matched by its letters
+    /// The heading of the glossary entry a link names ("RMSE" by heading, "^ground-truth" by id, matched by its letters
     /// and digits as Inline::link matches it), if there is one.
     pub(crate) fn entry_of(&self, target: &str) -> Option<String> {
         match target.strip_prefix('^') {
@@ -766,7 +766,7 @@ impl Inline<'_> {
         }
         let o = self.o;
         if note == o.glossary {
-            // [[glossary#FNRATE|FNRATE]], [[glossary#^known-good|known good presentation]] -> \gls
+            // [[glossary#RMSE|RMSE]], [[glossary#^ground-truth|ground truth label]] -> \gls
             let target = sub.trim();
             let (key, heading) = if let Some(id) = target.strip_prefix('^') {
                 // an entry's id; matched by its letters and digits, as the key is
@@ -783,7 +783,7 @@ impl Inline<'_> {
                 (gloss_key(target, None), target.to_string())
             };
             let (base, alias) = (in_text(&heading), alias.trim());
-            // later forms win, so that a heading already capitalised (FNRATE) gives \gls, not \Gls
+            // later forms win, so that a heading already capitalised (RMSE) gives \gls, not \Gls
             let form = [(base.clone(), "gls"), (cap(&base), "Gls"), (format!("{base}s"), "glspl"), (format!("{}s", cap(&base)), "Glspl")]
                 .into_iter()
                 .find(|(f, _)| f == alias)
@@ -1092,7 +1092,7 @@ impl Inline<'_> {
 
 rx!(SEMI, r";(\s*)");
 
-/// Percent-decoding, as urllib.parse.unquote: [W1](glossary.md#%5Eknown-good).
+/// Percent-decoding, as urllib.parse.unquote: [W1](glossary.md#%5Eground-truth).
 fn percent(s: &str) -> String {
     percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
@@ -1890,7 +1890,7 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
             flush(&mut entry, c, &mut out);
             entry = Some(Entry { heading: m[1].to_string(), at: k, warned: c.warn.len(), ..Entry::default() });
         } else if let Some(id) = id {
-            entry.as_mut().unwrap().id = Some(id[1].to_string()); // ^known-good under the heading: the short name links use
+            entry.as_mut().unwrap().id = Some(id[1].to_string()); // ^ground-truth under the heading: the short name links use
         } else if let Some(cm) = COMMENT_LINE.captures(l) {
             if !TAG.is_match(&cm[2]) {
                 out.push(format!("{}%{}", &cm[1], &cm[2]));

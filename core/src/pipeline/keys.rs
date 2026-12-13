@@ -527,7 +527,7 @@ mod tests {
         let m = |v: &[(&'static str, &str)]| v.iter().map(|(k, t)| (*k, t.to_string())).collect::<BTreeMap<&str, String>>();
         let bcf = |keys: &[&str]| keys.iter().enumerate().map(|(i, k)| format!("    <bcf:citekey order=\"{}\">{k}</bcf:citekey>\n", i + 1)).collect::<String>();
         let aux = "\\newlabel{sec:a}{{1}{3}{A}{section.1}{}}\n\\newlabel{tab:b}{{2}{5}{B}{table.2}{}}\n";
-        let glo = "\\glossaryentry{fnrate?\\glossentry{fnrate}|setentrycounter[]{page}\\glsnumberformat}{3}\n";
+        let glo = "\\glossaryentry{rmse?\\glossentry{rmse}|setentrycounter[]{page}\\glsnumberformat}{3}\n";
         let before = m(&[("bcf", &bcf(&["a", "b"])), ("aux", aux), ("glo", glo), ("toc", "x")]);
         // prose: the same keys, terms and labels; a label only moved page
         let moved_page = aux.replace("{1}{3}", "{1}{4}");
@@ -548,7 +548,7 @@ mod tests {
         let after = m(&[("bcf", &bcf(&["a", "b"])), ("aux", &format!("{aux}\\newlabel{{tab:c}}{{{{3}}{{6}}{{C}}{{table.3}}{{}}}}\n")), ("glo", ""), ("toc", "x"), ("lot", "C")]);
         let n = after_pass(&before, &after, false);
         assert_eq!(n.rerun, ["labels added: tab:c", "the list of tables changed"]);
-        assert_eq!(n.glossaries, ["terms no longer used: fnrate"]);
+        assert_eq!(n.glossaries, ["terms no longer used: rmse"]);
         assert!(n.biber.is_empty());
     }
 
@@ -595,22 +595,22 @@ mod tests {
 
     #[test]
     fn glossary() {
-        let g = "\\term{FNRATE}{FNRATE}{Attack Presentation Classification Error Rate}{The share {of} attacks accepted.}\n\\term[known good presentation]{knowngood}{Known Good Presentation}{}{A presentation.}\n";
+        let g = "\\term{RMSE}{RMSE}{Root Mean Squared Error}{The root {of} the mean squared error.}\n\\term[ground truth label]{groundtruth}{Ground Truth Label}{}{A presentation.}\n";
         let e = glossary_entries(g, "term");
         assert_eq!(e.len(), 2);
-        assert_eq!(e["FNRATE"].description, "The share {of} attacks accepted.");
-        assert_eq!(e["knowngood"].text.as_deref(), Some("known good presentation"));
-        let g2 = g.replace("The share {of} attacks", "The share of intrusion attempts").replace("[known good presentation]", "[genuine presentation]") + "\\term{W1}{$W_1$}{Wasserstein}{A distance.}\n";
+        assert_eq!(e["RMSE"].description, "The root {of} the mean squared error.");
+        assert_eq!(e["groundtruth"].text.as_deref(), Some("ground truth label"));
+        let g2 = g.replace("The root {of} the mean", "The square root of the mean").replace("[ground truth label]", "[true label]") + "\\term{W1}{$W_1$}{Wasserstein}{A distance.}\n";
         let c = glossary_change(&e, &glossary_entries(&g2, "term"));
-        assert_eq!(c, GlossaryChange { printed: vec!["knowngood".into()], described: vec!["FNRATE".into()], added: vec!["W1".into()], removed: vec![] });
-        assert_eq!(gls_keys("\\gls{FNRATE} and \\Glspl{NIT}, \\glslink{knowngood}{x}"), ["FNRATE", "NIT", "knowngood"].iter().map(|s| s.to_string()).collect());
-        let glo = "\\glossaryentry{FNRATE?\\glossentry{FNRATE}|setentrycounter[]{page}\"\\glsnumberformat}{2}\n\\glossaryentry{NIT?\\glossentry{NIT}|setentrycounter[]{page}\"\\glsnumberformat}{5}\n";
+        assert_eq!(c, GlossaryChange { printed: vec!["groundtruth".into()], described: vec!["RMSE".into()], added: vec!["W1".into()], removed: vec![] });
+        assert_eq!(gls_keys("\\gls{RMSE} and \\Glspl{NIT}, \\glslink{groundtruth}{x}"), ["RMSE", "NIT", "groundtruth"].iter().map(|s| s.to_string()).collect());
+        let glo = "\\glossaryentry{RMSE?\\glossentry{RMSE}|setentrycounter[]{page}\"\\glsnumberformat}{2}\n\\glossaryentry{NIT?\\glossentry{NIT}|setentrycounter[]{page}\"\\glsnumberformat}{5}\n";
         assert_eq!(glo_keys(glo).len(), 2);
-        let used: BTreeSet<String> = ["FNRATE".to_string()].into();
+        let used: BTreeSet<String> = ["RMSE".to_string()].into();
         let pages: BTreeSet<String> = ["5".to_string()].into();
         let merged = glo_merge(glo, "\\glossaryentry{W1?\\glossentry{W1}|setentrycounter[]{page}\"\\glsnumberformat}{5}\n", &used, &pages);
         assert_eq!(merged.lines().count(), 2, "{merged}");
-        assert!(merged.contains("{FNRATE}") && merged.contains("{W1}") && !merged.contains("{NIT}"));
+        assert!(merged.contains("{RMSE}") && merged.contains("{W1}") && !merged.contains("{NIT}"));
         let aux = "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{main.ist}\n\\@glsorder{word}\n\\newlabel{x}{y}\n";
         assert_eq!(gls_aux(aux, "fp-gls"), "\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{fp-gls.ist}\n\\@glsorder{word}\n");
     }
