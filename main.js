@@ -13,7 +13,9 @@ module.exports = class LaTeX extends obsidian.Plugin {
     const module = await WebAssembly.compile(bytes);
     const glue = new TextDecoder().decode(WebAssembly.Module.customSections(module, "glue")[0]);
     const rust = new Function(`${glue}\nreturn wasm_bindgen;`)();
-    rust.initSync({ module });
+    // asynchronously: a browser may refuse a synchronous WebAssembly.Instance over 4 KB on the main thread
+    // (Chrome 111 on Android, "WebAssembly.Instance is disallowed on the main thread")
+    await rust({ module_or_path: module });
     this.rust = rust.start(this, obsidian, typeof require === "function" ? require : null, module, glue);
   }
 
