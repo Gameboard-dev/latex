@@ -931,7 +931,8 @@ mod tests {
 
     fn setup() -> Setup<'static> {
         static LISTS: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
-        let lists = LISTS.get_or_init(|| crate::convert::parse_lists(crate::convert::DEFAULT_LISTS));
+        // the plugin's default labelled lists (`lists` in data.json: rq rqref RQ, hyp hypref H)
+        let lists = LISTS.get_or_init(|| vec![("rq".into(), "rqref".into(), "RQ".into()), ("hyp".into(), "hypref".into(), "H".into())]);
         Setup { lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped" }
     }
 

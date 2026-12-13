@@ -647,7 +647,7 @@ impl<'a> Writer<'a> {
         add(get("Module").map(|v| format!("Module: {v}")), "", 24);
         if self.total > 0 || get("WordCountNote").is_some() {
             let note = get("WordCountNote").map(|n| format!(" {n}")).unwrap_or_default();
-            add(Some(format!("Word count: {}{note}", crate::docx::thousands(self.total))), "", 24);
+            add(Some(format!("Word count: {}{note}", crate::thousands(self.total))), "", 24);
         }
         add(get("Date"), "", 24);
         for (text, style, size) in lines {

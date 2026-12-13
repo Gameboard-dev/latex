@@ -31,14 +31,3 @@ percent-encoding = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # Inflating and deflating PDF streams (pdf.rs, splice.rs): object streams, joined content streams (https://docs.rs/miniz_oxide).
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
-# The Word document (docx/): the bibliography in the official IEEE CSL style from the .bib (https://docs.rs/hayagriva,
-# Typst's CSL processor; it reads BibLaTeX through the biblatex crate). Without its "archive" feature, which bundles
-# every CSL style and locale (3.5 MB): the one style and one locale used are in assets/csl/.
-hayagriva = { version = "0.10", default-features = false, features = ["biblatex"] }
-# The .bib parsed entry by entry (hayagriva's from_biblatex_str gives up on the whole file at one entry it cannot type).
-biblatex = { version = "0.12", default-features = false }
-# The .docx package: the Word template's parts read and written back with the document's own (https://docs.rs/zip).
-# Deflate only, through flate2's pure-Rust miniz_oxide backend, so it builds for wasm.
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# zip's flate2 with no backend chosen: the pure-Rust one (miniz_oxide, already used above).
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

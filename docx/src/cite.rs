@@ -16,8 +16,8 @@ use hayagriva::citationberg::{FontStyle, FontVariant, FontWeight, IndependentSty
 use hayagriva::{BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, ElemChild, ElemChildren, Entry, Library};
 
 /// The official IEEE style and its locale (CC BY-SA 3.0, the Citation Style Language project; see the licences).
-const IEEE: &str = include_str!("../../assets/csl/ieee.csl");
-const LOCALE_EN_US: &str = include_str!("../../assets/csl/locales-en-US.xml");
+const IEEE: &str = include_str!("../assets/csl/ieee.csl");
+const LOCALE_EN_US: &str = include_str!("../assets/csl/locales-en-US.xml");
 
 /// A piece of a rendered entry: its text and formatting, and the URL when it is a link.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -163,7 +163,7 @@ fn run(text: &str, f: &hayagriva::Formatting, url: Option<String>) -> Run {
 
 /// A citation in the text, as the PDF prints it: `[2, 7]`, `[8, p. 27]`, `[see 3]`, or for a narrative citation
 /// `Hooker et al. [10]`. Each number links to its entry (bookmark `_Bib<n>`).
-pub fn in_text(cite: &crate::docx::read::Cite, bib: &Bibliography) -> (String, Vec<(String, Option<usize>)>) {
+pub fn in_text(cite: &crate::read::Cite, bib: &Bibliography) -> (String, Vec<(String, Option<usize>)>) {
     // (text before the brackets, the bracket's pieces: text and the number they link to)
     let mut lead = String::new();
     if cite.narrative {
@@ -196,7 +196,7 @@ pub fn in_text(cite: &crate::docx::read::Cite, bib: &Bibliography) -> (String, V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::docx::read::{Cite, CiteItem};
+    use crate::read::{Cite, CiteItem};
 
     const BIB: &str = r#"
 @article{one, author = {Smith, John and Jones, Ann and Brown, Bo}, title = {The First}, journal = {Journal of Tests}, volume = {3}, number = {2}, pages = {10--20}, year = {2020}, month = mar}

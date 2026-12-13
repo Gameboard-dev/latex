@@ -1,0 +1,24 @@
+[package]
+name = "latex-docx"
+version = "0.1.2"
+edition = "2021"
+description = "LaTeX's Word writer: the document as .docx from the same output as the PDF, a module the plugin loads only when it writes one"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.129"
+js-sys = "0.3"
+# The bibliography in the official IEEE CSL style from the .bib (https://docs.rs/hayagriva, Typst's CSL processor; it
+# reads BibLaTeX through the biblatex crate). Without its "archive" feature, which bundles every CSL style and locale
+# (3.5 MB): the one style and one locale used are in assets/csl/.
+hayagriva = { version = "0.10", default-features = false, features = ["biblatex"] }
+# The .bib parsed entry by entry (hayagriva's from_biblatex_str gives up on the whole file at one entry it cannot type).
+biblatex = { version = "0.12", default-features = false }
+# The .docx package: the Word template's parts read and written back with the document's own (https://docs.rs/zip).
+# Deflate only, through flate2's pure-Rust miniz_oxide backend, so it builds for wasm.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# zip's flate2 with no backend chosen: the pure-Rust one.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

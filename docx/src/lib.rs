@@ -9,12 +9,17 @@
 //! - xml, package: WordprocessingML written into a copy of a Word template, whose styles, numbering, page setup,
 //!   headers and footers the document then uses.
 //!
-//! Pure: no file or JavaScript access, so it runs and is tested natively; the plugin passes the files in.
+//! - math: LaTeX maths as Word's own equations.
+//! - wasm: the module's two calls, as the plugin makes them (it loads this module only when it writes a Word document,
+//!   so that its size, mostly the bibliography's, is not on every start).
+//!
+//! Pure but for wasm.rs: no file access, so it runs and is tested natively; the plugin passes the files in.
 
 pub mod cite;
 pub mod math;
 mod package;
 pub mod read;
+mod wasm;
 mod xml;
 
 use std::collections::HashMap;
@@ -32,8 +37,8 @@ pub struct Sources<'a> {
     pub bib: &'a str,
     /// wordcounts.tex (`\wc@set{key}{n}` lines).
     pub counts: &'a str,
-    /// The Word template (.docx or .dotx).
-    pub template: &'a [u8],
+    /// A Word template (.docx or .dotx), or None for the module's own plain one.
+    pub template: Option<&'a [u8]>,
     pub setup: read::Setup<'a>,
     /// A figure's picture as a PNG (in the plugin: the PDF LaTeX made of it, rasterised by Obsidian's pdf.js), None
     /// when there is none.
@@ -53,7 +58,10 @@ pub struct Written {
 }
 
 pub fn write(s: &Sources) -> Result<Written, String> {
-    let template = package::Template::read(s.template)?;
+    let template = match s.template {
+        Some(bytes) => package::Template::read(bytes)?,
+        None => package::Template::builtin(),
+    };
     let (blocks, mut warnings) = read::document(s.main, s.input, &s.setup);
     let labels = aux_labels(s.aux);
     if labels.is_empty() {
@@ -67,6 +75,11 @@ pub fn write(s: &Sources) -> Result<Written, String> {
     warnings.append(&mut w.warnings);
     let bytes = template.write(&w)?;
     Ok(Written { bytes, warnings })
+}
+
+/// The figures' pictures the document needs, in its order, so that the plugin can make them before writing it.
+pub fn pictures(main: &str, input: &dyn Fn(&str) -> Option<String>, setup: &read::Setup) -> Vec<read::Picture> {
+    read::document(main, input, setup).0.into_iter().filter_map(|b| if let read::Block::Figure { picture, .. } = b { picture } else { None }).collect()
 }
 
 /// `\newlabel{label}{{number}{page}...}` lines of main.aux: label -> number as LaTeX printed it.

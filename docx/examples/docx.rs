@@ -1,7 +1,7 @@
 //! Writes the Word document of an output folder outside Obsidian, as the plugin would (for trying the Word output on
 //! a copy of a real document):
 //!
-//!     cargo run --release -p latex-core --example docx -- <output folder> <template.docx> <out.docx> [pictures folder]
+//!     cargo run --release -p latex-docx --example docx -- <output folder> <template.docx or -> <out.docx> [pictures folder]
 //!
 //! The folder holds main.tex, the chapters' .tex, the last build's main.aux and main.bbl, wordcounts.tex and
 //! `My Library.bib`. The pictures folder, if given, holds each figure's picture as `<label>.png` at 300 dpi, the
@@ -9,20 +9,20 @@
 
 use std::{fs, path::Path, time::Instant};
 
-use latex_core::convert::{parse_lists, DEFAULT_LISTS};
-use latex_core::docx::{read::Picture, read::Setup, write, Image, Sources};
+use latex_docx::{read::Picture, read::Setup, write, Image, Sources};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 4 {
-        eprintln!("usage: docx <output folder> <template.docx> <out.docx> [pictures folder]");
+        eprintln!("usage: docx <output folder> <template.docx or -> <out.docx> [pictures folder]");
         std::process::exit(2);
     }
     let dir = Path::new(&a[1]);
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
     let (main, aux, bbl, bib, counts) = (read("main.tex"), read("main.aux"), read("main.bbl"), read("My Library.bib"), read("wordcounts.tex"));
-    let template = fs::read(&a[2]).expect("the template");
-    let lists = parse_lists(DEFAULT_LISTS);
+    // "-": the module's own template
+    let template = (a[2] != "-").then(|| fs::read(&a[2]).expect("the template"));
+    let lists: Vec<(String, String, String)> = vec![("rq".into(), "rqref".into(), "RQ".into()), ("hyp".into(), "hypref".into(), "H".into())];
     let input = |name: &str| fs::read_to_string(dir.join(format!("{name}.tex"))).ok();
     let pictures_dir = a.get(4).map(Path::new);
     let pictures = |p: &Picture| {
@@ -37,7 +37,7 @@ fn main() {
         bbl: &bbl,
         bib: &bib,
         counts: &counts,
-        template: &template,
+        template: template.as_deref(),
         setup: Setup { lists: &lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped" },
         pictures: &pictures,
     };
