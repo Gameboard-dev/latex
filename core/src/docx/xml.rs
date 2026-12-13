@@ -508,7 +508,8 @@ impl<'a> Writer<'a> {
                 let inl = super::read::inline_text(&text);
                 self.inlines(&inl, Fmt { size, ..Fmt::default() })
             };
-            self.body.push_str(&format!("<w:p><w:pPr>{st}<w:jc w:val=\"center\"/></w:pPr>{runs}</w:p>"));
+            // single-spaced, so the page holds it whatever the body's spacing
+            self.body.push_str(&format!("<w:p><w:pPr>{st}<w:spacing w:before=\"0\" w:after=\"160\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"center\"/></w:pPr>{runs}</w:p>"));
         }
         self.section_break();
     }
