@@ -891,6 +891,28 @@ fn omml1(m: &M) -> String {
     }
 }
 
+/// A formula as plain characters, for where an equation cannot go (an entry of the list of figures): symbols as
+/// themselves, a fraction as a/b, scripts after their base.
+pub fn plain(tex: &str) -> String {
+    fn flat(l: &[M]) -> String {
+        l.iter()
+            .map(|m| match m {
+                M::Run(t, _) => t.clone(),
+                M::Frac { num, den, .. } => format!("{}/{}", flat(num), flat(den)),
+                M::Scripts { base, sub, sup } => {
+                    format!("{}{}{}", flat(std::slice::from_ref(base)), sub.as_deref().map(flat).unwrap_or_default(), sup.as_deref().map(|s| format!("^{}", flat(s))).unwrap_or_default())
+                }
+                M::Delim { open, close, body } => format!("{open}{}{close}", flat(body)),
+                M::Rad { body, .. } => format!("\u{221a}({})", flat(body)),
+                M::Acc { body, .. } | M::Bar(body) | M::Group(body) => flat(body),
+                M::Nary { chr, body, .. } => format!("{chr}{}", flat(body)),
+                M::Matrix { rows, .. } => rows.iter().map(|r| r.iter().map(|c| flat(c)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("; "),
+            })
+            .collect()
+    }
+    flat(&parse(tex).0)
+}
+
 /// Inline maths: `<m:oMath>`.
 pub fn inline(tex: &str, warn: &mut Vec<String>) -> String {
     let (l, w) = parse(tex);

@@ -46,8 +46,13 @@ pub struct Writer<'a> {
     /// The numId of the open ordered list at each depth.
     ordered: Vec<u32>,
     next_num: u32,
-    /// Label -> bookmark name, for the labels that have a bookmark.
+    /// Label -> bookmark name, for the labels that have a bookmark; a heading or float without a label is keyed by
+    /// its block's place, `#<index>`.
     marks: HashMap<String, String>,
+    /// The contents' entries (level, number, title, bookmark) and the figures' and tables' (kind, number, caption,
+    /// bookmark), in the document's order, written into the contents and lists before Word updates them.
+    toc: Vec<(u8, String, String, String)>,
+    floats: Vec<(&'static str, String, String, String)>,
     mark_id: u32,
     page_break: bool,
     sections_used: usize,
@@ -111,6 +116,8 @@ impl<'a> Writer<'a> {
             ordered: Vec::new(),
             next_num: t.next_num,
             marks: HashMap::new(),
+            toc: Vec::new(),
+            floats: Vec::new(),
             mark_id: 1000,
             page_break: false,
             sections_used: 0,
@@ -127,20 +134,159 @@ impl<'a> Writer<'a> {
     }
 
     pub fn document(&mut self, blocks: &[Block]) {
-        // every labelled heading, float and equation gets a bookmark, so that a reference before it can link to it
-        for b in blocks {
+        // every heading, float and labelled equation gets a bookmark, so that a reference, the contents or a list
+        // before it can link to it
+        for (i, b) in blocks.iter().enumerate() {
             let label = match b {
                 Block::Heading { label, .. } | Block::Figure { label, .. } | Block::Table { label, .. } | Block::Display { label, .. } | Block::Listing { label, .. } => label,
                 _ => &None,
             };
-            if let Some(l) = label {
-                let name = mark_name(l, &self.marks);
-                self.marks.insert(l.clone(), name);
+            let key = match (label, b) {
+                (Some(l), _) => l.clone(),
+                (None, Block::Heading { .. } | Block::Figure { .. } | Block::Table { .. } | Block::References | Block::ListOfFigures | Block::ListOfTables) => format!("#{i}"),
+                _ => continue,
+            };
+            let name = mark_name(&key, &self.marks);
+            self.marks.insert(key, name);
+        }
+        self.outline(blocks);
+        for (i, b) in blocks.iter().enumerate() {
+            self.block(b, i);
+        }
+    }
+
+    /// Text as one plain string, as an entry of the contents or a list prints it (an entry is one link, which can hold
+    /// no other link or equation): citations as the text prints them, references as their numbers, maths as its
+    /// characters.
+    fn flat(&self, v: &[Inline]) -> String {
+        v.iter()
+            .map(|i| match i {
+                Inline::Text(t) => t.clone(),
+                Inline::Math(t) => math::plain(t),
+                Inline::Bold(v) | Inline::Italic(v) | Inline::Mono(v) => self.flat(v),
+                Inline::Link { text, .. } => self.flat(text),
+                Inline::Ref { label, eq } => {
+                    let n = self.labels.get(label).cloned().unwrap_or_else(|| "??".into());
+                    if *eq {
+                        format!("({n})")
+                    } else {
+                        n
+                    }
+                }
+                Inline::Cite(c) => {
+                    let (lead, pieces) = cite::in_text(c, self.bib);
+                    lead + &pieces.into_iter().map(|p| p.0).collect::<String>()
+                }
+                Inline::Note(_) => String::new(),
+                Inline::Break => " ".into(),
+            })
+            .collect()
+    }
+
+    /// The key of block `i`'s bookmark: its label, or its place.
+    fn key(label: Option<&String>, i: usize) -> String {
+        label.cloned().unwrap_or_else(|| format!("#{i}"))
+    }
+
+    /// The entries of the contents and of the lists of figures and tables, gathered before the document is written,
+    /// since the contents come first. Numbers are LaTeX's (main.aux), or counted for a heading without a label.
+    fn outline(&mut self, blocks: &[Block]) {
+        let mut h = [0usize; 3];
+        for (i, b) in blocks.iter().enumerate() {
+            let mark = |k: String, marks: &HashMap<String, String>| marks.get(&k).cloned().unwrap_or_default();
+            match b {
+                Block::Heading { level, numbered, appendix, label, text } if *level <= 3 => {
+                    let l = *level as usize;
+                    let counted = if *numbered && !*appendix {
+                        h[l - 1] += 1;
+                        h[l..].iter_mut().for_each(|x| *x = 0);
+                        h[..l].iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")
+                    } else {
+                        String::new()
+                    };
+                    let n = if *numbered { label.as_ref().and_then(|x| self.labels.get(x)).cloned().unwrap_or(counted) } else { String::new() };
+                    self.toc.push((*level, n, self.flat(text), mark(Self::key(label.as_ref(), i), &self.marks)));
+                }
+                Block::References => self.toc.push((1, String::new(), "References".into(), mark(format!("#{i}"), &self.marks))),
+                Block::ListOfFigures => self.toc.push((1, String::new(), "List of Figures".into(), mark(format!("#{i}"), &self.marks))),
+                Block::ListOfTables => self.toc.push((1, String::new(), "List of Tables".into(), mark(format!("#{i}"), &self.marks))),
+                Block::Figure { label, caption, .. } | Block::Table { label, caption, .. } => {
+                    let kind = if matches!(b, Block::Figure { .. }) { "Figure" } else { "Table" };
+                    let n = label.as_ref().and_then(|x| self.labels.get(x)).cloned().unwrap_or_else(|| "?".into());
+                    self.floats.push((kind, n, self.flat(caption), mark(Self::key(label.as_ref(), i), &self.marks)));
+                }
+                _ => {}
             }
         }
-        for b in blocks {
-            self.block(b);
+    }
+
+    /// A field (the contents, a list of figures) written out in full: its result is the entries, built here from
+    /// LaTeX's numbers and captions, so the document opens with them complete and asks nothing (author, 2026-12-13:
+    /// "generated BEFORE the word document is output"; an examiner must not meet an empty list or an update prompt).
+    /// The entries carry no page numbers: pages are Word's own layout, which only Word can count, so any number
+    /// written here could be wrong. Each entry links to its heading or caption, and Update Field in Word (or printing
+    /// with "update fields") adds Word's page numbers.
+    fn field_with_entries(&mut self, instr: &str, entries: Vec<(String, String, String)>, placeholder: &str) {
+        // (paragraph properties, the entry's runs, bookmark) per entry
+        let begin = format!(
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> {} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>",
+            esc(instr)
+        );
+        if entries.is_empty() {
+            self.body.push_str(&format!("<w:p>{begin}<w:r><w:t>{}</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>", esc(placeholder)));
+            return;
         }
+        let n = entries.len();
+        for (k, (ppr, inner, mark)) in entries.into_iter().enumerate() {
+            let start = if k == 0 { begin.as_str() } else { "" };
+            let link = if mark.is_empty() { inner } else { format!("<w:hyperlink w:anchor=\"{mark}\" w:history=\"1\">{inner}</w:hyperlink>") };
+            let end = if k + 1 == n { "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>" } else { "" };
+            self.body.push_str(&format!("<w:p><w:pPr>{ppr}</w:pPr>{start}{link}{end}</w:p>"));
+        }
+    }
+
+    fn contents(&mut self) {
+        let style = self.style("TOCHeading");
+        let fallback = if style.is_empty() { "<w:rPr><w:b/></w:rPr>" } else { "" };
+        self.body.push_str(&format!("<w:p><w:pPr>{style}</w:pPr><w:r>{fallback}<w:t>Contents</w:t></w:r></w:p>"));
+        let toc = self.toc.clone();
+        let entries = toc
+            .into_iter()
+            .map(|(level, n, title, mark)| {
+                // laid out here rather than by the template's TOC styles, whose tabs and weights vary by level (Word's
+                // Update Field lays the entries out again in those styles)
+                let indent = 284 * (level as u32 - 1);
+                let ppr = format!(
+                    "<w:tabs><w:tab w:val=\"left\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{}\"/></w:tabs><w:spacing w:before=\"{}\" w:after=\"40\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"{indent}\"/>",
+                    indent + if level == 1 { 567 } else { 851 },
+                    self.t.text_width,
+                    if level == 1 { 120 } else { 0 }
+                );
+                let fmt = Fmt { bold: level == 1, ..Fmt::default() };
+                let number = if n.is_empty() { String::new() } else { format!("{}<w:r><w:tab/></w:r>", self.run(&n, fmt)) };
+                (ppr, format!("{number}{}", self.run(&title, fmt)), mark)
+            })
+            .collect();
+        self.field_with_entries("TOC \\o \"1-3\" \\h \\z \\u", entries, "Right-click and choose Update Field to show the table of contents.");
+    }
+
+    /// A list of figures or tables: a heading the contents lists, as the PDF's, and the list as a field over the
+    /// captions' SEQ fields.
+    fn list_of(&mut self, title: &str, kind: &str, i: usize) {
+        let style = self.style("Heading1");
+        let inner = self.bookmark(Some(&format!("#{i}")), format!("<w:r><w:t>{title}</w:t></w:r>"));
+        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr>{inner}</w:p>"));
+        let style = if self.t.styles.contains("TableofFigures") { self.style("TableofFigures") } else { self.style("TOC1") };
+        let floats = self.floats.clone();
+        let entries = floats
+            .into_iter()
+            .filter(|f| f.0 == kind)
+            .map(|(_, n, caption, mark)| {
+                let ppr = format!("{style}<w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{}\"/></w:tabs><w:spacing w:before=\"0\" w:after=\"60\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"0\"/>", self.t.text_width);
+                (ppr, self.run(&format!("{kind} {n}: {caption}"), Fmt::default()), mark)
+            })
+            .collect();
+        self.field_with_entries(&format!("TOC \\h \\z \\c \"{kind}\""), entries, &format!("No {}s.", kind.to_lowercase()));
     }
 
     /// A page break waits until something follows it: a section break replaces it (it starts a page itself), and the
@@ -181,12 +327,12 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn block(&mut self, b: &Block) {
+    fn block(&mut self, b: &Block, i: usize) {
         if !matches!(b, Block::PageBreak | Block::BodyStarts) {
             self.flush_break();
         }
         match b {
-            Block::Heading { level, numbered, appendix, label, text } => self.heading(*level, *numbered, *appendix, label.as_ref(), text),
+            Block::Heading { level, numbered, appendix, label, text } => self.heading(*level, *numbered, *appendix, &Self::key(label.as_ref(), i), label.as_ref(), text),
             Block::Para(text) => {
                 let runs = self.inlines(text, Fmt::default());
                 self.body.push_str(&format!("<w:p>{runs}</w:p>"));
@@ -199,50 +345,40 @@ impl<'a> Writer<'a> {
             // each section's count is the PDF's alone; the Word document's cover has the total (author, 2026-12-13)
             Block::WordCount(_) => {}
             Block::TitlePage(fields) => self.title_page(fields),
-            Block::Contents => {
-                let style = self.style("TOCHeading");
-                let fallback = if style.is_empty() { "<w:rPr><w:b/></w:rPr>" } else { "" };
-                self.body.push_str(&format!("<w:p><w:pPr>{style}</w:pPr><w:r>{fallback}<w:t>Contents</w:t></w:r></w:p>"));
-                // a TOC field Word fills when it opens the document (dirty) from the Heading 1-3 paragraphs
-                self.body.push_str(
-                    "<w:p><w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText></w:r>\
-                     <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Right-click and choose Update Field to show the table of contents.</w:t></w:r>\
-                     <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
-                );
-            }
-            Block::ListOfFigures => self.list_of("List of Figures", "Figure"),
-            Block::ListOfTables => self.list_of("List of Tables", "Table"),
-            Block::References => self.references(),
+            Block::Contents => self.contents(),
+            Block::ListOfFigures => self.list_of("List of Figures", "Figure", i),
+            Block::ListOfTables => self.list_of("List of Tables", "Table", i),
+            Block::References => self.references(i),
             Block::Terms => {} // the glossary's list: a later step
             Block::PageBreak => self.page_break = true,
             Block::BodyStarts => self.section_break(),
             Block::Figure { label, caption, picture } => {
                 let n = self.number(label.as_ref(), "?");
                 self.figure(picture.as_ref(), &n, caption);
-                self.caption("Figure", &n, label.as_ref(), caption);
+                self.caption("Figure", &n, &Self::key(label.as_ref(), i), caption);
             }
-            Block::Table { label, caption, rows, header } => {
+            Block::Table { label, caption, rows, header, align, size, wide } => {
                 let n = self.number(label.as_ref(), "?");
-                self.caption("Table", &n, label.as_ref(), caption);
-                self.table(rows, *header);
+                self.caption("Table", &n, &Self::key(label.as_ref(), i), caption);
+                self.table(rows, *header, align, size.as_deref(), *wide);
             }
             Block::Listing { label, caption } => {
                 let n = self.number(label.as_ref(), "?");
                 self.warnings.push(format!("listing {n}: code listings are not yet in the Word document"));
                 let note = self.run("[Code listings are not yet in the Word document.]", Fmt { italic: true, ..Fmt::default() });
                 self.body.push_str(&format!("<w:p>{note}</w:p>"));
-                self.caption("Listing", &n, label.as_ref(), caption);
+                self.caption("Listing", &n, &Self::key(label.as_ref(), i), caption);
             }
             Block::Display { tex, label } => self.display(tex, label.as_ref()),
         }
     }
 
-    fn heading(&mut self, level: u8, numbered: bool, appendix: bool, label: Option<&String>, text: &[Inline]) {
+    fn heading(&mut self, level: u8, numbered: bool, appendix: bool, key: &String, label: Option<&String>, text: &[Inline]) {
         let runs = self.inlines(text, Fmt::default());
         if level >= 4 {
             // \paragraph: a bold lead-in; the template keeps Heading 4 and 5 for its own purposes
             let runs = self.inlines(text, Fmt { bold: true, ..Fmt::default() });
-            let inner = self.bookmark(label, runs);
+            let inner = self.bookmark(Some(key), runs);
             self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/></w:pPr>{inner}</w:p>"));
             return;
         }
@@ -261,11 +397,11 @@ impl<'a> Writer<'a> {
         };
         let style = self.style(&format!("Heading{level}"));
         let prefix = if prefix.is_empty() { prefix } else { self.run(&prefix, Fmt::default()) };
-        let inner = self.bookmark(label, format!("{prefix}{runs}"));
+        let inner = self.bookmark(Some(key), format!("{prefix}{runs}"));
         self.body.push_str(&format!("<w:p><w:pPr>{style}{num}</w:pPr>{inner}</w:p>"));
     }
 
-    fn caption(&mut self, kind: &str, n: &str, label: Option<&String>, caption: &[Inline]) {
+    fn caption(&mut self, kind: &str, n: &str, key: &String, caption: &[Inline]) {
         let style = self.style("Caption");
         // "Figure 3:" with a SEQ field, so Word's Insert Table of Figures and Cross-reference know it; the field's
         // shown value is LaTeX's number
@@ -275,15 +411,34 @@ impl<'a> Writer<'a> {
             esc(n)
         );
         let runs = self.inlines(caption, Fmt::default());
-        let inner = self.bookmark(label, seq);
+        let inner = self.bookmark(Some(key), seq);
         let keep = if kind == "Table" { "<w:keepNext/>" } else { "" };
         self.body.push_str(&format!("<w:p><w:pPr>{style}{keep}</w:pPr>{inner}{runs}</w:p>"));
     }
 
-    fn table(&mut self, rows: &[Vec<Vec<Inline>>], header: usize) {
-        let style = if self.t.styles.contains("TableGrid") { "<w:tblStyle w:val=\"TableGrid\"/>" } else { "" };
+    /// A table as booktabs sets it in the PDF: a heavier rule above and below, a light one under the header, no
+    /// vertical rules; each column aligned as its specification says, at the table's size; across the line when the
+    /// PDF's is (tabularx).
+    fn table(&mut self, rows: &[Vec<Vec<Inline>>], header: usize, align: &[char], size: Option<&str>, wide: bool) {
         let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        let mut x = format!("<w:tbl><w:tblPr>{style}<w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
+        // the PDF's sizes relative to its 11 pt text, applied to the document's text size
+        let base = self.t.font_size as f32;
+        let factor = match size {
+            Some("tiny") => 0.6,
+            Some("scriptsize") => 0.75,
+            Some("footnotesize") => 0.85,
+            Some("small") => 0.9,
+            _ => 1.0,
+        };
+        let pts = ((base * factor) as u32).max(14);
+        let width = if wide { "<w:tblW w:w=\"5000\" w:type=\"pct\"/>" } else { "<w:tblW w:w=\"0\" w:type=\"auto\"/>" };
+        let rule = |w: u32| format!("w:val=\"single\" w:sz=\"{w}\" w:space=\"0\" w:color=\"auto\"");
+        let mut x = format!(
+            "<w:tbl><w:tblPr>{width}<w:tblBorders><w:top {}/><w:bottom {}/></w:tblBorders><w:tblLayout w:type=\"autofit\"/>\
+             <w:tblCellMar><w:left w:w=\"85\" w:type=\"dxa\"/><w:right w:w=\"85\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"0000\"/></w:tblPr><w:tblGrid>",
+            rule(8),
+            rule(8)
+        );
         for _ in 0..cols {
             x.push_str("<w:gridCol/>");
         }
@@ -292,8 +447,16 @@ impl<'a> Writer<'a> {
             let head = r < header;
             x.push_str(if head { "<w:tr><w:trPr><w:tblHeader/></w:trPr>" } else { "<w:tr>" });
             for c in 0..cols {
-                let runs = row.get(c).map(|cell| self.inlines(cell, Fmt { bold: head, ..Fmt::default() })).unwrap_or_default();
-                x.push_str(&format!("<w:tc><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"left\"/></w:pPr>{runs}</w:p></w:tc>"));
+                let runs = row.get(c).map(|cell| self.inlines(cell, Fmt { size: pts, ..Fmt::default() })).unwrap_or_default();
+                let jc = match align.get(c) {
+                    Some('r') => "right",
+                    Some('c') => "center",
+                    _ => "left",
+                };
+                let under = if header > 0 && r + 1 == header { format!("<w:tcBorders><w:bottom {}/></w:tcBorders>", rule(4)) } else { String::new() };
+                x.push_str(&format!(
+                    "<w:tc><w:tcPr>{under}</w:tcPr><w:p><w:pPr><w:spacing w:before=\"20\" w:after=\"20\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"{jc}\"/></w:pPr>{runs}</w:p></w:tc>"
+                ));
             }
             x.push_str("</w:tr>");
         }
@@ -337,18 +500,6 @@ impl<'a> Writer<'a> {
         num
     }
 
-    /// A list of figures or tables: a heading the contents lists, as the PDF's, and a field Word fills from the
-    /// captions' SEQ fields.
-    fn list_of(&mut self, title: &str, kind: &str) {
-        let style = self.style("Heading1");
-        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>"));
-        self.body.push_str(&format!(
-            "<w:p><w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\h \\z \\c \"{kind}\" </w:instrText></w:r>\
-             <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Right-click and choose Update Field to show the list.</w:t></w:r>\
-             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
-        ));
-    }
-
     /// A figure's picture, as large as LaTeX drew it and no wider than the text.
     fn figure(&mut self, picture: Option<&Picture>, n: &str, caption: &[Inline]) {
         let image = picture.and_then(|p| (self.pictures)(p));
@@ -370,7 +521,7 @@ impl<'a> Writer<'a> {
         let id = self.drawing_id;
         let rel = format!("rIdDocxImg{id}");
         self.media.push((format!("docx_figure{id}.png"), rel.clone(), image.png));
-        let descr = esc(&plain(caption));
+        let descr = esc(&self.flat(caption));
         self.body.push_str(&format!(
             "<w:p><w:pPr><w:keepNext/><w:spacing w:after=\"120\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>\
              <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Figure {n}\" descr=\"{descr}\"/>\
@@ -514,9 +665,10 @@ impl<'a> Writer<'a> {
         self.section_break();
     }
 
-    fn references(&mut self) {
+    fn references(&mut self, i: usize) {
         let style = self.style("Heading1");
-        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr><w:r><w:t>References</w:t></w:r></w:p>"));
+        let inner = self.bookmark(Some(&format!("#{i}")), "<w:r><w:t>References</w:t></w:r>".into());
+        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr>{inner}</w:p>"));
         let style = self.style("Bibliography");
         let entries = self.bib.entries.clone();
         for (k, (_, label, runs)) in entries.iter().enumerate() {

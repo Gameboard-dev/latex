@@ -6,7 +6,7 @@
 //!   sample text is not kept.
 //! - word/_rels/document.xml.rels: the document's web links added.
 //! - word/numbering.xml, word/footnotes.xml: the document's lists and footnotes added (each made if missing).
-//! - word/settings.xml: Word asked to update fields on opening, which fills the table of contents.
+//! - word/settings.xml: any request to update fields on opening removed (the contents are written out in full).
 //! - [Content_Types].xml: a template (.dotx) becomes a document.
 
 use std::collections::HashSet;
@@ -194,12 +194,12 @@ impl Template {
         rels = rels.replace("</Relationships>", &format!("{new_rels}</Relationships>"));
         set(&mut parts, RELS, rels);
 
-        // settings: update fields (the table of contents) on opening; updateFields precedes these in the schema
+        // settings: Word is not asked to update fields on opening (the contents and lists are written out in full, and
+        // the prompt would confuse a reader); a template that asks is overruled
         if let Some(settings) = text(&parts, SETTINGS) {
-            if !settings.contains("<w:updateFields") {
-                let after = ["<w:hdrShapeDefaults", "<w:footnotePr", "<w:endnotePr", "<w:compat", "<w:docVars", "<w:rsids", "<m:mathPr", "<w:attachedSchema", "<w:themeFontLang", "<w:clrSchemeMapping", "<w:doNotIncludeSubdocsInStats", "<w:doNotAutoCompressPictures", "<w:forceUpgrade", "<w:captions", "<w:readModeInkLockDown", "<w:smartTagType", "<sl:schemaLibrary", "<w:shapeDefaults", "<w:doNotEmbedSmartTags", "<w:decimalSymbol", "<w:listSeparator", "</w:settings>"];
-                if let Some(p) = after.iter().filter_map(|t| settings.find(t)).min() {
-                    let settings = format!("{}<w:updateFields w:val=\"true\"/>{}", &settings[..p], &settings[p..]);
+            if let Some(p) = settings.find("<w:updateFields") {
+                if let Some(e) = settings[p..].find("/>") {
+                    let settings = format!("{}{}", &settings[..p], &settings[p + e + 2..]);
                     set(&mut parts, SETTINGS, settings);
                 }
             }

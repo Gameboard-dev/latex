@@ -52,7 +52,10 @@ pub enum Block {
     /// Displayed maths, as written (the environment's body), and its label when numbered.
     Display { tex: String, label: Option<String> },
     Figure { label: Option<String>, caption: Vec<Inline>, picture: Option<Picture> },
-    Table { label: Option<String>, caption: Vec<Inline>, rows: Vec<Vec<Vec<Inline>>>, header: usize },
+    /// A table: its rows of cells, how many rows are its header (above `\midrule`), each column's alignment (`l`, `c`,
+    /// `r`, from the column specification), its size command (`small`, `scriptsize` ...), and whether it spans the line
+    /// (tabularx).
+    Table { label: Option<String>, caption: Vec<Inline>, rows: Vec<Vec<Vec<Inline>>>, header: usize, align: Vec<char>, size: Option<String>, wide: bool },
     /// A code listing (`listingEnv`): its label and caption.
     Listing { label: Option<String>, caption: Vec<Inline> },
     /// `\printwordcount{key}` under a heading.
@@ -393,10 +396,24 @@ impl Reader<'_> {
         let mut header = 0;
         let mut inside = false;
         let mut row = String::new();
+        let (mut align, mut size, mut wide) = (Vec::new(), None, false);
         for l in body {
             let t = l.trim();
+            if let Some(cmd) = ["tiny", "scriptsize", "footnotesize", "small", "normalsize", "large"].iter().find(|c| t == format!("\\{c}")) {
+                size = Some(cmd.to_string());
+                continue;
+            }
             if t.starts_with("\\begin{tabular") {
                 inside = true;
+                wide = t.starts_with("\\begin{tabularx");
+                // the column specification is the last argument: \begin{tabular}{spec}, \begin{tabularx}{width}{spec}
+                let mut at = t.find('}').map_or(t.len(), |e| e + 1);
+                let mut spec = "";
+                while let Some((g, end)) = group(t, at) {
+                    spec = g;
+                    at = end;
+                }
+                align = columns(spec);
                 continue;
             }
             if t.starts_with("\\end{tabular") {
@@ -417,7 +434,7 @@ impl Reader<'_> {
                 row.clear();
             }
         }
-        self.blocks.push(Block::Table { label, caption, rows, header });
+        self.blocks.push(Block::Table { label, caption, rows, header, align, size, wide });
     }
 
     /// A figure's picture: its TikZ source or its \includegraphics file, numbered within its chapter.
@@ -517,6 +534,38 @@ fn environment(lines: &[String], from: usize, env: &str) -> (Vec<String>, usize)
         body.push(l.clone());
     }
     (body, k)
+}
+
+/// The alignment of each column of a tabular specification: `l`, `c`, `r`; a paragraph column (`p{...}`, `X`, a
+/// column type of the preamble such as `Y` or `P{...}`) is left-aligned. `@{...}`, `>{...}`, `<{...}` and `|` set no
+/// column.
+fn columns(spec: &str) -> Vec<char> {
+    let b = spec.as_bytes();
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < b.len() {
+        match b[k] {
+            b'@' | b'>' | b'<' | b'!' => {
+                k = group(spec, k + 1).map_or(k + 1, |(_, e)| e);
+                continue;
+            }
+            b'l' => out.push('l'),
+            b'c' => out.push('c'),
+            b'r' => out.push('r'),
+            b'|' | b' ' | b'{' | b'}' => {}
+            c if c.is_ascii_alphabetic() => {
+                out.push('l');
+                // an argument (p{3cm}, P{4cm}) belongs to its column
+                if let Some((_, e)) = group(spec, k + 1) {
+                    k = e;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    out
 }
 
 /// A table row's cells: split at `&` outside braces and maths, not at `\&`.
@@ -947,7 +996,20 @@ mod tests {
         assert_eq!((label.as_deref(), caption.len()), (Some("fig:p"), 3));
         let p = picture.as_ref().unwrap();
         assert_eq!((p.tikz.as_deref(), p.graphics.as_deref(), p.index), (Some("\\begin{tikzpicture}\n\\end{tikzpicture}"), None, 0));
-        assert_eq!(b[4], Block::Table { label: Some("tab:c".into()), caption: vec![t("Cells.")], rows: vec![vec![vec![t("A")], vec![t("B")]], vec![vec![t("1")], vec![t("2%")]]], header: 1 });
+        assert_eq!(
+            b[4],
+            Block::Table {
+                label: Some("tab:c".into()),
+                caption: vec![t("Cells.")],
+                rows: vec![vec![vec![t("A")], vec![t("B")]], vec![vec![t("1")], vec![t("2%")]]],
+                header: 1,
+                align: vec!['l', 'c'],
+                size: Some("small".into()),
+                wide: false
+            }
+        );
+        assert_eq!(columns("@{}lYYYrYY@{}"), ['l', 'l', 'l', 'l', 'r', 'l', 'l']);
+        assert_eq!(columns(">{\\raggedright}p{3cm}|c|P{4cm}r"), ['l', 'c', 'l', 'r']);
         assert_eq!(b[5], Block::Display { tex: "x = 1".into(), label: None });
         assert_eq!(b[6], Block::Display { tex: "C = 2".into(), label: Some("eq:c".into()) });
     }
