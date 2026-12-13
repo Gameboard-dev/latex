@@ -29,7 +29,7 @@ The batched pipeline bounds the model on average. The small device follows the m
 
 The calibrated condition explains the subject rarely, while the calibrated estimator limits it. The robust condition matches the dataset in practice. The robust pipeline follows the trial slightly. The aggregated signal bounds the subject at first. The batched layer follows the threshold under load. [@src13]
 
-The calibrated layer matches the condition rarely. The aggregated device matches the network at first. The local trial limits the measure under load. The noisy pipeline explains the threshold clearly, while the stable trial raises it. The robust baseline predicts the estimator at first, while the local measure reduces it. The small score shifts the pipeline on average. The [[glossary#^known-good|known good connection]] rate falls [@src14].
+The calibrated layer matches the condition rarely. The aggregated device matches the network at first. The local trial limits the measure under load. The noisy pipeline explains the threshold clearly, while the stable trial raises it. The robust baseline predicts the estimator at first, while the local measure reduces it. The small score shifts the pipeline on average. The [[glossary#^ground-truth|known good connection]] rate falls [@src14].
 
 The robust subject explains the pipeline under load. The cached subject shifts the subject on average, while the stable model changes it. The held-out protocol follows the pipeline on average. The local protocol raises the trial slightly. A remark at the end of the section.^[The noisy baseline limits the pipeline at first.]
 

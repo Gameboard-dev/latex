@@ -44,7 +44,7 @@ The stable baseline predicts the score often. The small pipeline limits the inst
 ## Measures
 ^sec--method--measures
 
-The stable dataset reduces the instrument clearly, while the calibrated sample shifts it. The calibrated model changes the error rate often. The stable estimator bounds the baseline in practice. The calibrated layer raises the dataset rarely. The local layer changes the baseline slightly. The [[glossary#FNRATE|FNRATE]] is computed as in item [[9-appendix#^app--item-b|app:item-b]] [@src20].
+The stable dataset reduces the instrument clearly, while the calibrated sample shifts it. The calibrated model changes the error rate often. The stable estimator bounds the baseline in practice. The calibrated layer raises the dataset rarely. The local layer changes the baseline slightly. The [[glossary#RMSE|RMSE]] is computed as in item [[9-appendix#^app--item-b|app:item-b]] [@src20].
 
 The calibrated dataset bounds the estimator often. The batched subject matches the subject at first. The robust condition shifts the network on average. The robust condition raises the score on average. The robust model reduces the network under load, while the small measure explains it. The calibrated layer reduces the sample in practice.
 

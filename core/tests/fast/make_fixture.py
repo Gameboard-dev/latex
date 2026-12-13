@@ -147,7 +147,7 @@ MAIN = r"""% The fast-preview fixture's main file (hand-written, as the author's
 \end{document}
 """
 
-GLOSSARY = """# FNRATE
+GLOSSARY = """# RMSE
 **Long form:** Signal Connection Classification Error Rate
 
 The share of intrusion attempts accepted as known good.
@@ -158,7 +158,7 @@ The share of intrusion attempts accepted as known good.
 The share of known good connections rejected as signals.
 
 # Known Good Connection
-^known-good
+^ground-truth
 
 A connection made in the intended manner, with no attempt to deceive.
 
@@ -225,7 +225,7 @@ wordcount: true
 # Introduction
 ^sec--intro
 
-{para(4)} {cite(k1)} {para(3)} The {gl('FNRATE')} and the {gl('FPRATE')} are reported together {cite(k2, k3)}.
+{para(4)} {cite(k1)} {para(3)} The {gl('RMSE')} and the {gl('FPRATE')} are reported together {cite(k2, k3)}.
 
 {para(5)} As @{k4} show, {sentence().lower()}
 
@@ -281,7 +281,7 @@ wordcount: true
 
 {para(5)} {cite(more[6])}
 
-{para(6)} The {gl('^known-good', 'known good connection')} rate falls {cite(more[7])}.
+{para(6)} The {gl('^ground-truth', 'known good connection')} rate falls {cite(more[7])}.
 
 {para(4)} A remark at the end of the section.^[{para(1)}]
 
@@ -336,7 +336,7 @@ $$
 ## Measures
 ^sec--method--measures
 
-{para(5)} The {gl('FNRATE')} is computed as in item [[9-appendix#^app--item-b|app:item-b]] {cite(rest[3])}.
+{para(5)} The {gl('RMSE')} is computed as in item [[9-appendix#^app--item-b|app:item-b]] {cite(rest[3])}.
 
 {para(6)}
 
@@ -371,7 +371,7 @@ APPENDIX = f"""# Appendices
 
 {para(3)}
 
-- **H1** The {rng.choice(ADJS)} model keeps its {gl('FNRATE')} at every level. ^hyp1
+- **H1** The {rng.choice(ADJS)} model keeps its {gl('RMSE')} at every level. ^hyp1
 - **H2** The {gl('FPRATE')} rises with aggregation. ^hyp2
 
 {para(4)}

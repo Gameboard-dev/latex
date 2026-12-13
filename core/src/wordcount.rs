@@ -43,7 +43,7 @@ mod tests {
     use super::*;
 
     const BIB: &str = "@article{one, author = {Smith, John}, title = {One}, year = {2020}}";
-    const GLOSSARY: &str = r"\term{FNRATE}{FNRATE}{Attack Presentation Classification Error Rate}{The share of attacks accepted.}";
+    const GLOSSARY: &str = r"\term{RMSE}{RMSE}{Root Mean Squared Error}{The root of the mean squared error.}";
 
     #[test]
     fn line_numbers_in_the_note() {

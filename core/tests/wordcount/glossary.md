@@ -1,13 +1,13 @@
 ---
 tex: glossary.tex
 ---
-# FNRATE
+# RMSE
 **Long form:** Signal Connection Classification Error Rate
 
 The share of signals accepted.
 
 # Known Good Connection
-^known-good
+^ground-truth
 
 A connection made in the intended manner.
 

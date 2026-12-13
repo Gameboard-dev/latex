@@ -1,4 +1,4 @@
-# FNRATE
+# RMSE
 **Long form:** Signal Connection Classification Error Rate
 
 The share of intrusion attempts accepted as known good.
@@ -9,7 +9,7 @@ The share of intrusion attempts accepted as known good.
 The share of known good connections rejected as signals.
 
 # Known Good Connection
-^known-good
+^ground-truth
 
 A connection made in the intended manner, with no attempt to deceive.
 

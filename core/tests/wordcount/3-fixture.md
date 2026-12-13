@@ -35,7 +35,7 @@ Raw forms: \citet{one,two} and \citep{three} and \citeauthor{two} and \textcite{
 ## Glossary and References
 ^sec--text--refs
 
-Glossary terms: [[glossary#FNRATE|FNRATE]], [[glossary#FNRATE|FNRATEs]], [[glossary#^known-good|known good connection]], [[glossary#^known-good|Known good connection]], [[glossary#^known-good|known good connections]], [[glossary#W1|W1]], [[glossary#W1|W1s]], [[glossary#^shift|domain shift]], and [[glossary#FNRATE|the signal error]] once.
+Glossary terms: [[glossary#RMSE|RMSE]], [[glossary#RMSE|RMSEs]], [[glossary#^ground-truth|known good connection]], [[glossary#^ground-truth|Known good connection]], [[glossary#^ground-truth|known good connections]], [[glossary#W1|W1]], [[glossary#W1|W1s]], [[glossary#^shift|domain shift]], and [[glossary#RMSE|the signal error]] once.
 
 References: Section [[#Citations|Citations]], Sections [[#Citations|Citations]] and [[#Lists and Footnotes|Lists and Footnotes]], Table [[#^tab--demo|tab:demo]], Figure [[#^fig--demo|fig:demo]], Equation [[#^eq--demo|eq:demo]], Listing [[#^lst--bench|lst:bench]], [[3-fixture#^rq1|RQ1]] and [[3-fixture#^hyp2a|H2a]], and (Section [[#Citations|Citations]]) in brackets.
 
@@ -125,7 +125,7 @@ A table follows.
 | Column one | Column two |
 |---|:-:|
 | table words | more table words |
-| a [[glossary#FNRATE\|FNRATE]] cell | \cite{one} |
+| a [[glossary#RMSE\|RMSE]] cell | \cite{one} |
 
 ^tab--demo
 

@@ -32,7 +32,7 @@ The calibrated layer follows the trial under load, while the noisy protocol redu
 
 The batched baseline raises the sample rarely, while the small subject limits it. The batched threshold shifts the trial on average, while the stable sensor shifts it. The noisy layer follows the baseline clearly.
 
-- **H1** The calibrated model keeps its [[glossary#FNRATE|FNRATE]] at every level. ^hyp1
+- **H1** The calibrated model keeps its [[glossary#RMSE|RMSE]] at every level. ^hyp1
 - **H2** The [[glossary#FPRATE|FPRATE]] rises with aggregation. ^hyp2
 
 The cached error rate raises the trial slightly. The aggregated subject raises the baseline on average. The aggregated trial bounds the measure clearly. The local pipeline matches the signal under load, while the batched error rate follows it.

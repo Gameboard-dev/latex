@@ -4,7 +4,7 @@ wordcount: true
 # Introduction
 ^sec--intro
 
-The batched condition explains the sample at first. The aggregated trial raises the subject in practice, while the calibrated subject shifts it. The noisy baseline bounds the protocol in practice, while the noisy network predicts it. The aggregated sensor changes the device in practice. [@src01] The batched subject matches the estimator rarely. The noisy protocol predicts the model rarely. The calibrated trial explains the sample often, while the noisy score shifts it. The [[glossary#FNRATE|FNRATE]] and the [[glossary#FPRATE|FPRATE]] are reported together [@src02; @src03].
+The batched condition explains the sample at first. The aggregated trial raises the subject in practice, while the calibrated subject shifts it. The noisy baseline bounds the protocol in practice, while the noisy network predicts it. The aggregated sensor changes the device in practice. [@src01] The batched subject matches the estimator rarely. The noisy protocol predicts the model rarely. The calibrated trial explains the sample often, while the noisy score shifts it. The [[glossary#RMSE|RMSE]] and the [[glossary#FPRATE|FPRATE]] are reported together [@src02; @src03].
 
 The held-out signal explains the condition under load, while the noisy error rate raises it. The cached condition follows the model slightly, while the noisy instrument limits it. The calibrated model bounds the threshold slightly, while the aggregated score matches it. The batched baseline follows the estimator slightly, while the small sensor limits it. The held-out protocol explains the dataset at first, while the calibrated signal changes it. As @src04 show, the aggregated dataset raises the model often.
 
