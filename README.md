@@ -32,7 +32,7 @@ and file, and how the plugin meets Obsidian's [Developer policies](https://docs.
 - [Builds, fast preview and the PDF pane](docs/builds-and-preview.md).
 - [Word counts](docs/word-counts.md).
 - [Fast preview: design notes](docs/fast-preview-design.md).
-- [The Word document](docs/docx.md): the .docx written from the same output (in progress).
+- [The Word document](docs/docx.md): the .docx written from the same output.
 - [Disclosures and compliance](docs/disclosures.md): programs run, network use, files, and Obsidian's policies.
 
 ## Features
@@ -292,6 +292,13 @@ Whether or not the colours are shown, the plugin keeps `used-items.json` in the 
 | --- | --- | --- |
 | Bibliography file | `My Library.bib` | The `.bib` whose author names a narrative citation prints, for the word counts. In the output folder, or an absolute path. |
 
+**Word document**
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| Also write a Word document | off | After each successful full build, also write `<main>.docx` in the output folder ([The Word document](docs/docx.md)). |
+| Word template | (empty) | A `.docx` or `.dotx` in the vault whose styles, page setup, headers and footers the Word document takes. Empty: the plugin's plain A4 layout. |
+
 The names of the commands the conversion writes (word-count macros, listing and glossary commands, title-page prefix,
 TikZ libraries, table layout limits) are keys in the plugin's `data.json`, not in the settings tab. They are listed in
 [docs/conversion.md](docs/conversion.md#keys-in-datajson).
@@ -305,6 +312,7 @@ TikZ libraries, table layout limits) are keys in the plugin's `data.json`, not i
 | Compile now | Build with the whole recipe (latexmk). |
 | Stop the build | Stop the running build. |
 | Open the log | Open `latex-sync.log`. Clicking the status bar does the same. |
+| Write the Word document | Write `<main>.docx` from the last build (also in the notes folder's right-click menu). |
 | Apply ordering | In the notes folder's right-click menu only. Create missing fixed notes, renumber the notes to the chapter order, and update `main.tex`. |
 
 ## Logs and troubleshooting
@@ -444,6 +452,7 @@ cargo run -p pack --release -- latex --fast               # a quicker build whil
 cargo run -p pack --release -- latex --deploy <vault>/.obsidian/plugins/latex
 cargo run -p pack --release -- latex --release <folder>   # a release's three files, the module inlined in main.js
 cargo test --release -p latex-core                        # the rules, word counts, ordering, SyncTeX
+cargo test --release -p latex-docx                        # the Word writer
 ```
 
 Some tests need real data or TeX and are skipped unless their variables are set:
@@ -478,6 +487,8 @@ them with the notes in `.github/release-notes/<version>.md`. After a change to t
 | `core/src/remote.rs` | `latex-status.json`: the PC's builds, written by the desktop app, shown by other devices |
 | `core/src/device.rs` | the per-device commands and the programs they may run |
 | `core/src/files.rs`, `core/src/host.rs` | the output folder's files; the Node side of the preview |
+| `core/src/word.rs` | the Word document: the files and pictures handed to the Word writer |
+| `docx/` | the Word writer, a module of its own that main.js loads on first use ([docs/docx.md](docs/docx.md)) |
 
 Dependencies: `regex-lite`, `shlex` (splitting the compile command without a shell), `percent-encoding`, `serde_json`,
 `xxhash-rust` (telling a hand edit of a `.tex` from the plugin's own), `miniz_oxide` (PDF streams), and `serde` with

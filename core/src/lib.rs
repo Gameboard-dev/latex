@@ -12,6 +12,7 @@ pub use obsidian_kit::js; // shared with the other plugins (../../shared)
 mod app;
 mod compile;
 mod device;
+mod word;
 pub mod convert;
 mod files;
 mod ignis;

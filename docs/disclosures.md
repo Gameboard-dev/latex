@@ -121,6 +121,9 @@ program there.
   - the logs: `latex-sync.log` (every save, warning and build result) and `.latex-sync-build.log` (what the last build
     printed);
   - `.sync-backups/`: a copy of a `.tex` or code file that was edited by hand, made before the plugin overwrites it.
+  - with **Also write a Word document** on, or on the command **Write the Word document**: `<main>.docx`, made by the
+    plugin's own Word writer (a second WebAssembly module inside main.js, compiled only then) from the files above;
+    its pictures are drawn from the TikZ cache's PDFs by Obsidian's own PDF renderer (pdf.js). No program is run for it.
 - **The notes folder:** created if it does not exist. **Apply ordering** creates the fixed notes that are missing (the
   preamble, from the plugin's example; the title page, glossary and appendix, empty) and renames notes to the chapter
   order through Obsidian, which updates links to them.

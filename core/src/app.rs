@@ -107,6 +107,11 @@ pub struct Settings {
     pub counts_file: String,
     /// The .bib whose authors a narrative citation prints, for the counts: in the output folder, or an absolute path.
     pub bib_file: String,
+    /// Also write the document as a Word file after each successful full build (word.rs).
+    pub docx: bool,
+    /// A Word template in the vault (.docx or .dotx) whose styles and page setup the Word file takes; empty, the
+    /// plugin's own plain one.
+    pub docx_template: String,
     /// data.json's wordcountRules (wordcount::Rules::new); not in the settings tab since 2026-10-28.
     pub wordcount_rules: String,
     /// Inline maths counts as one word (wordcount::Rules::inline_math_word).
@@ -178,6 +183,8 @@ impl Default for Settings {
             count_off: Macros::default().off,
             counts_file: "wordcounts.tex".into(),
             bib_file: "My Library.bib".into(),
+            docx: false,
+            docx_template: String::new(),
             wordcount_rules: String::new(),
             inline_math_word: true,
             tikz_libraries: o.tikz_libraries,
@@ -342,6 +349,9 @@ const UI: &[Row] = &[
     ("backupsFolder", "Backups folder", "In the output folder.", Ctl::Text),
     ("", "Bibliography", "", Ctl::Head),
     ("bibFile", "Bibliography file", "The .bib whose authors a narrative citation (\\citet) prints, for the word counts: in the output folder, or an absolute path.", Ctl::Text),
+    ("", "Word document", "", Ctl::Head),
+    ("docx", "Also write a Word document", "After each successful full build, write the document as a Word file too (<main>.docx in the output folder), for a reader who needs .docx: the same text, numbers, references, citations and bibliography (IEEE) as the PDF, with Word's own headings, tables, equations and captions, and the contents and lists written out. Pictures are the PDFs LaTeX made of the TikZ pictures (Cache TikZ pictures), turned into images. The command \"Write the Word document\" and the notes folder's right-click menu write it at any time. Off, the default: only the PDF is made.", Ctl::Toggle),
+    ("docxTemplate", "Word template", "A Word document or template (.docx or .dotx) in the vault, such as one an institution provides: the Word file takes its styles, page setup, headers and footers, with the text left-aligned, no coloured text and lines spaced 1.5. Its own sample text is not kept. Empty, the default: the plugin's plain A4 layout.", Ctl::Text),
 ];
 
 /// The compile command, a few lines tall.
@@ -766,6 +776,7 @@ impl App {
         command("compile", "Compile now", f0(compile::start_whole));
         command("stop", "Stop the build", f0(compile::cancel));
         command("open-log", "Open the log", f0(open_log));
+        command("write-docx", "Write the Word document", f0(|| js::spawn(crate::word::write(true))));
         // Obsidian calls this at once when the layout is already ready (the plugin turned on later), that is inside this
         // borrow of the app, where `with` would do nothing: so the listening starts from a timer
         call!(get(&get(&p, "app"), "workspace"), onLayoutReady, f0(|| {
@@ -858,6 +869,12 @@ impl App {
                     call!(item, setTitle, "Apply ordering");
                     call!(item, setIcon, "list-ordered");
                     call!(item, onClick, f0(|| js::spawn(apply_ordering())));
+                    JsValue::UNDEFINED
+                }));
+                call!(menu, addItem, f1(|item| {
+                    call!(item, setTitle, "Write the Word document");
+                    call!(item, setIcon, "file-text");
+                    call!(item, onClick, f0(|| js::spawn(crate::word::write(true))));
                     JsValue::UNDEFINED
                 }));
             }
@@ -1317,7 +1334,7 @@ impl App {
     }
 
     /// The .bib, in the output folder or at an absolute path.
-    fn bib_place(&self) -> Place {
+    pub(crate) fn bib_place(&self) -> Place {
         let b = self.settings.bib_file.trim();
         if files::is_absolute(b) {
             Place::Disk(b.to_string())

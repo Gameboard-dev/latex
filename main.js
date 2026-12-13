@@ -4,6 +4,10 @@
 const obsidian = require("obsidian");
 // A release has the module here, base64-encoded (pack: Obsidian installs only main.js, manifest.json and styles.css).
 const WASM = null;
+// The Word writer (docx/), a module of its own compiled only when a Word document is first written, and its bindings
+// as a function (pack writes both in; until then they are read from latex_docx.wasm beside this file).
+const WASM_DOCX = null;
+const GLUE_DOCX = null;
 
 module.exports = class LaTeX extends obsidian.Plugin {
   async onload() {
@@ -17,6 +21,22 @@ module.exports = class LaTeX extends obsidian.Plugin {
     // (Chrome 111 on Android, "WebAssembly.Instance is disallowed on the main thread")
     await rust({ module_or_path: module });
     this.rust = rust.start(this, obsidian, typeof require === "function" ? require : null, module, glue);
+  }
+
+  // The Word writer's calls (pictures, write), loaded once, on first use (core/src/word.rs).
+  async loadDocx() {
+    if (!this.docx) {
+      const bytes = WASM_DOCX
+        ? Uint8Array.from(atob(WASM_DOCX), (c) => c.charCodeAt(0))
+        : await this.app.vault.adapter.readBinary(`${this.manifest.dir}/latex_docx.wasm`);
+      const module = await WebAssembly.compile(bytes);
+      const bindgen = GLUE_DOCX
+        ? GLUE_DOCX()
+        : new Function(`${new TextDecoder().decode(WebAssembly.Module.customSections(module, "glue")[0])}\nreturn wasm_bindgen;`)();
+      await bindgen({ module_or_path: module });
+      this.docx = bindgen;
+    }
+    return this.docx;
   }
 
   onunload() {
