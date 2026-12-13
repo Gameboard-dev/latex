@@ -5,8 +5,10 @@
 use std::collections::HashMap;
 
 use super::cite::{self, Bibliography};
+use super::math;
 use super::package::Template;
-use super::read::{Block, Inline};
+use super::read::{Block, Inline, Picture};
+use super::Image;
 
 /// Run formatting carried down through nested inlines.
 #[derive(Clone, Copy, Default)]
@@ -14,19 +16,23 @@ struct Fmt {
     bold: bool,
     italic: bool,
     mono: bool,
-    math: bool,
     sup: bool,
     /// Font size in half-points; 0 keeps the style's.
     size: u32,
-    grey: bool,
 }
 
 pub struct Writer<'a> {
     t: &'a Template,
     labels: &'a HashMap<String, String>,
     bib: &'a Bibliography,
-    counts: HashMap<&'a str, usize>,
+    pictures: &'a dyn Fn(&Picture) -> Option<Image>,
     total: usize,
+    /// Pictures to add as parts: (part name in word/media, relationship id, PNG bytes).
+    pub media: Vec<(String, String, Vec<u8>)>,
+    /// Drawing ids (wp:docPr), unique in the document.
+    drawing_id: u32,
+    /// The list that numbers the headings ("1", "1.1", "1.1.1", as LaTeX prints them).
+    heading_num: Option<u32>,
     pub body: String,
     /// `<w:footnote>` elements, ids from 1.
     pub footnotes: Vec<String>,
@@ -79,13 +85,22 @@ fn mark_name(label: &str, taken: &HashMap<String, String>) -> String {
 }
 
 impl<'a> Writer<'a> {
-    pub fn new(t: &'a Template, labels: &'a HashMap<String, String>, bib: &'a Bibliography, counts: &'a [(String, usize)]) -> Writer<'a> {
+    pub fn new(
+        t: &'a Template,
+        labels: &'a HashMap<String, String>,
+        bib: &'a Bibliography,
+        counts: &'a [(String, usize)],
+        pictures: &'a dyn Fn(&Picture) -> Option<Image>,
+    ) -> Writer<'a> {
         Writer {
             t,
             labels,
             bib,
-            counts: counts.iter().map(|(k, n)| (k.as_str(), *n)).collect(),
+            pictures,
             total: counts.iter().map(|c| c.1).sum(),
+            media: Vec::new(),
+            drawing_id: 0,
+            heading_num: None,
             body: String::new(),
             footnotes: Vec::new(),
             links: Vec::new(),
@@ -181,11 +196,8 @@ impl<'a> Writer<'a> {
                 self.body.push_str(&format!("<w:p><w:pPr>{style}</w:pPr>{runs}</w:p>"));
             }
             Block::Item { ordered, depth, start, label, text } => self.item(*ordered, *depth, *start, label.as_deref(), text),
-            Block::WordCount(key) => {
-                let n = self.counts.get(key.as_str()).map(|n| crate::docx::thousands(*n)).unwrap_or_else(|| "??".into());
-                let run = self.run(&format!("Word count: {n}"), Fmt { italic: true, size: 20, ..Fmt::default() });
-                self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/></w:pPr>{run}</w:p>"));
-            }
+            // each section's count is the PDF's alone; the Word document's cover has the total (author, 2026-12-13)
+            Block::WordCount(_) => {}
             Block::TitlePage(fields) => self.title_page(fields),
             Block::Contents => {
                 let style = self.style("TOCHeading");
@@ -198,14 +210,15 @@ impl<'a> Writer<'a> {
                      <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
                 );
             }
+            Block::ListOfFigures => self.list_of("List of Figures", "Figure"),
+            Block::ListOfTables => self.list_of("List of Tables", "Table"),
             Block::References => self.references(),
             Block::Terms => {} // the glossary's list: a later step
             Block::PageBreak => self.page_break = true,
             Block::BodyStarts => self.section_break(),
-            Block::Figure { label, caption } => {
+            Block::Figure { label, caption, picture } => {
                 let n = self.number(label.as_ref(), "?");
-                let note = self.run("[The picture is a later step of the Word output.]", Fmt { italic: true, grey: true, ..Fmt::default() });
-                self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/><w:jc w:val=\"center\"/></w:pPr>{note}</w:p>"));
+                self.figure(picture.as_ref(), &n, caption);
                 self.caption("Figure", &n, label.as_ref(), caption);
             }
             Block::Table { label, caption, rows, header } => {
@@ -215,23 +228,12 @@ impl<'a> Writer<'a> {
             }
             Block::Listing { label, caption } => {
                 let n = self.number(label.as_ref(), "?");
-                let note = self.run("[Code listings are a later step of the Word output.]", Fmt { italic: true, grey: true, ..Fmt::default() });
+                self.warnings.push(format!("listing {n}: code listings are not yet in the Word document"));
+                let note = self.run("[Code listings are not yet in the Word document.]", Fmt { italic: true, ..Fmt::default() });
                 self.body.push_str(&format!("<w:p>{note}</w:p>"));
                 self.caption("Listing", &n, label.as_ref(), caption);
             }
-            Block::Display { tex, label } => {
-                // the TeX as written until equations are converted (a later step), with LaTeX's number
-                let tex_run = self.run(tex, Fmt { math: true, ..Fmt::default() });
-                let number = match label {
-                    Some(_) => {
-                        let n = self.number(label.as_ref(), "?");
-                        format!("<w:r><w:tab/><w:t>({})</w:t></w:r>", esc(&n))
-                    }
-                    None => String::new(),
-                };
-                let inner = self.bookmark(label.as_ref(), tex_run);
-                self.body.push_str(&format!("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>{inner}{number}</w:p>"));
-            }
+            Block::Display { tex, label } => self.display(tex, label.as_ref()),
         }
     }
 
@@ -244,15 +246,18 @@ impl<'a> Writer<'a> {
             self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/></w:pPr>{inner}</w:p>"));
             return;
         }
-        // Word numbers the chapters with the template's heading list; the appendices are lettered by LaTeX, so their
-        // letter is written as text, as is every number when the template has no heading list
-        let (num, prefix) = match (numbered, appendix, self.t.heading_num) {
-            (true, false, Some(id)) => (format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{id}\"/></w:numPr>", level - 1), String::new()),
-            (true, _, _) => {
+        // Word numbers the chapters with a list of its own, written as LaTeX numbers them ("1", "1.1"); the appendices
+        // are lettered by LaTeX, so their letter is written as text
+        let (num, prefix) = match (numbered, appendix) {
+            (true, false) => {
+                let id = self.heading_list();
+                (format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{id}\"/></w:numPr>", level - 1), String::new())
+            }
+            (true, true) => {
                 let n = self.number(label, "");
                 ("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".to_string(), if n.is_empty() { n } else { format!("{n}\u{2002}") })
             }
-            (false, _, _) => ("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".to_string(), String::new()),
+            (false, _) => ("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".to_string(), String::new()),
         };
         let style = self.style(&format!("Heading{level}"));
         let prefix = if prefix.is_empty() { prefix } else { self.run(&prefix, Fmt::default()) };
@@ -288,7 +293,7 @@ impl<'a> Writer<'a> {
             x.push_str(if head { "<w:tr><w:trPr><w:tblHeader/></w:trPr>" } else { "<w:tr>" });
             for c in 0..cols {
                 let runs = row.get(c).map(|cell| self.inlines(cell, Fmt { bold: head, ..Fmt::default() })).unwrap_or_default();
-                x.push_str(&format!("<w:tc><w:p><w:pPr><w:spacing w:after=\"0\"/><w:jc w:val=\"left\"/></w:pPr>{runs}</w:p></w:tc>"));
+                x.push_str(&format!("<w:tc><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"left\"/></w:pPr>{runs}</w:p></w:tc>"));
             }
             x.push_str("</w:tr>");
         }
@@ -311,6 +316,102 @@ impl<'a> Writer<'a> {
         }
         let id = if ordered { self.ordered_num(depth, start) } else { self.bullet_num() };
         self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>{runs}</w:p>"));
+    }
+
+    /// The headings' list, made at the first numbered heading.
+    fn heading_list(&mut self) -> u32 {
+        if let Some(id) = self.heading_num {
+            return id;
+        }
+        let a = self.t.next_abstract + self.abstracts.len() as u32;
+        let lvls: String = ["%1", "%1.%2", "%1.%2.%3"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("<w:lvl w:ilvl=\"{i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:pStyle w:val=\"Heading{}\"/><w:lvlText w:val=\"{t}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"720\"/></w:pPr></w:lvl>", i + 1))
+            .collect();
+        self.abstracts.push(format!("<w:abstractNum w:abstractNumId=\"{a}\"><w:multiLevelType w:val=\"multilevel\"/>{lvls}</w:abstractNum>"));
+        let num = self.next_num;
+        self.next_num += 1;
+        self.nums.push((num, a, None));
+        self.heading_num = Some(num);
+        num
+    }
+
+    /// A list of figures or tables: a heading the contents lists, as the PDF's, and a field Word fills from the
+    /// captions' SEQ fields.
+    fn list_of(&mut self, title: &str, kind: &str) {
+        let style = self.style("Heading1");
+        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>"));
+        self.body.push_str(&format!(
+            "<w:p><w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\h \\z \\c \"{kind}\" </w:instrText></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Right-click and choose Update Field to show the list.</w:t></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+        ));
+    }
+
+    /// A figure's picture, as large as LaTeX drew it and no wider than the text.
+    fn figure(&mut self, picture: Option<&Picture>, n: &str, caption: &[Inline]) {
+        let image = picture.and_then(|p| (self.pictures)(p));
+        let Some(image) = image.filter(|i| png_size(&i.png).is_some()) else {
+            self.warnings.push(format!("figure {n}: no picture to put in the Word document"));
+            let note = self.run("[The picture could not be made.]", Fmt { italic: true, ..Fmt::default() });
+            self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/><w:jc w:val=\"center\"/></w:pPr>{note}</w:p>"));
+            return;
+        };
+        let (w, h) = png_size(&image.png).unwrap();
+        let emu = |px: u32| (px as f64 / image.dpi.max(1.0) as f64 * 914_400.0) as u64;
+        let (mut cx, mut cy) = (emu(w), emu(h));
+        let max = self.t.text_width as u64 * 635; // twips to EMU
+        if cx > max {
+            cy = cy * max / cx;
+            cx = max;
+        }
+        self.drawing_id += 1;
+        let id = self.drawing_id;
+        let rel = format!("rIdDocxImg{id}");
+        self.media.push((format!("docx_figure{id}.png"), rel.clone(), image.png));
+        let descr = esc(&plain(caption));
+        self.body.push_str(&format!(
+            "<w:p><w:pPr><w:keepNext/><w:spacing w:after=\"120\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>\
+             <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Figure {n}\" descr=\"{descr}\"/>\
+             <wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
+             <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+             <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"figure{id}.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
+             <pic:blipFill><a:blip r:embed=\"{rel}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+             <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
+             </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+        ));
+    }
+
+    /// Displayed maths as a Word equation. A numbered one sits in a borderless table of three columns, the equation
+    /// centred and LaTeX's number at the right margin, which Word and other editors all show as it is meant (Word's
+    /// own `#(n)` numbering shows "#(1)" in LibreOffice and in Word before 2016). The equation is broken into lines
+    /// when wider than its column.
+    fn display(&mut self, tex: &str, label: Option<&String>) {
+        let em = (self.t.font_size * 10).max(1) as f32; // twips per em: half-points x 10
+        let width = self.t.text_width;
+        let Some(label) = label else {
+            let m = math::display(tex, width as f32 / em, &mut self.warnings);
+            self.body.push_str(&format!("<w:p><w:pPr><w:spacing w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"center\"/></w:pPr>{m}</w:p>"));
+            return;
+        };
+        let side = width / 10;
+        let middle = width - 2 * side;
+        let m = math::display(tex, middle as f32 / em, &mut self.warnings);
+        let n = self.number(Some(label), "?");
+        let number = self.bookmark(Some(label), format!("<w:r><w:t>({})</w:t></w:r>", esc(&n)));
+        let cell = |w: u32, inner: &str| format!("<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/><w:vAlign w:val=\"center\"/></w:tcPr>{inner}</w:tc>");
+        let tight = "<w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>";
+        let none = "<w:top w:val=\"nil\"/><w:left w:val=\"nil\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/>";
+        self.body.push_str(&format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"{width}\" w:type=\"dxa\"/><w:tblBorders>{none}</w:tblBorders><w:tblLayout w:type=\"fixed\"/>\
+             <w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"0000\"/></w:tblPr>\
+             <w:tblGrid><w:gridCol w:w=\"{side}\"/><w:gridCol w:w=\"{middle}\"/><w:gridCol w:w=\"{side}\"/></w:tblGrid><w:tr>{}{}{}</w:tr></w:tbl>\
+             <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"120\" w:lineRule=\"exact\"/></w:pPr></w:p>",
+            cell(side, &format!("<w:p><w:pPr>{tight}</w:pPr></w:p>")),
+            cell(middle, &format!("<w:p><w:pPr>{tight}<w:jc w:val=\"center\"/></w:pPr>{m}</w:p>")),
+            cell(side, &format!("<w:p><w:pPr>{tight}<w:jc w:val=\"right\"/></w:pPr>{number}</w:p>")),
+        ));
     }
 
     fn bullet_num(&mut self) -> u32 {
@@ -454,17 +555,12 @@ impl<'a> Writer<'a> {
         }
         if f.mono {
             p.push_str("<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>");
-        } else if f.math {
-            p.push_str("<w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/>");
         }
         if f.bold {
             p.push_str("<w:b/>");
         }
         if f.italic {
             p.push_str("<w:i/>");
-        }
-        if f.grey {
-            p.push_str("<w:color w:val=\"808080\"/>");
         }
         if f.size > 0 {
             p.push_str(&format!("<w:sz w:val=\"{}\"/>", f.size));
@@ -495,7 +591,7 @@ impl<'a> Writer<'a> {
                 Inline::Bold(v) => x.push_str(&self.inlines(v, Fmt { bold: true, ..f })),
                 Inline::Italic(v) => x.push_str(&self.inlines(v, Fmt { italic: !f.italic, ..f })),
                 Inline::Mono(v) => x.push_str(&self.inlines(v, Fmt { mono: true, ..f })),
-                Inline::Math(tex) => x.push_str(&self.run(tex, Fmt { math: true, ..f })),
+                Inline::Math(tex) => x.push_str(&math::inline(tex, &mut self.warnings)),
                 Inline::Break => x.push_str("<w:r><w:br/></w:r>"),
                 Inline::Link { url, text } => {
                     let id = self.link(url);
@@ -555,7 +651,16 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// Inlines as plain text (a link's text).
+/// A PNG's width and height in pixels (its IHDR chunk), None if it is not a PNG.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let be = |k: usize| u32::from_be_bytes([png[k], png[k + 1], png[k + 2], png[k + 3]]);
+    Some((be(16), be(20)))
+}
+
+/// Inlines as plain text (a link's text, a picture's description).
 fn plain(v: &[Inline]) -> String {
     v.iter()
         .map(|i| match i {

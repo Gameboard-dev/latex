@@ -9,7 +9,7 @@
 //! - word/settings.xml: Word asked to update fields on opening, which fills the table of contents.
 //! - [Content_Types].xml: a template (.dotx) becomes a document.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
 
 use super::xml::{esc, Writer};
@@ -23,9 +23,10 @@ pub struct Template {
     pub sects: Vec<String>,
     /// The style ids the template defines.
     pub styles: HashSet<String>,
-    /// The list that numbers the template's headings (its Heading 1 to 3 paragraphs' commonest numId, or their
-    /// style's), None when the headings are not numbered.
-    pub heading_num: Option<u32>,
+    /// The width of the main body's text (twips), which pictures and equations must fit, and the text's size
+    /// (half-points), which gives an em.
+    pub text_width: u32,
+    pub font_size: u32,
     /// Free ids for the lists the document adds.
     pub next_abstract: u32,
     pub next_num: u32,
@@ -96,27 +97,21 @@ impl Template {
         let styles_xml = text(&parts, "word/styles.xml").unwrap_or_default();
         let styles: HashSet<String> = elements(&styles_xml, "w:style").iter().filter_map(|s| attr(s, "w:styleId")).map(String::from).collect();
 
-        // the heading list: the numId the template's Heading 1-3 paragraphs use most, else their style's
-        let mut used: HashMap<u32, usize> = HashMap::new();
-        for p in elements(&doc, "w:p") {
-            let style = elements(p, "w:pStyle").first().and_then(|s| attr(s, "w:val")).unwrap_or("");
-            if matches!(style, "Heading1" | "Heading2" | "Heading3") {
-                if let Some(id) = elements(p, "w:numId").first().and_then(|s| attr(s, "w:val")).and_then(|v| v.parse::<u32>().ok()).filter(|&id| id != 0) {
-                    *used.entry(id).or_default() += 1;
-                }
-            }
-        }
-        let from_style = || {
-            let h1 = elements(&styles_xml, "w:style").into_iter().find(|s| attr(s, "w:styleId") == Some("Heading1"))?;
-            elements(h1, "w:numId").first().and_then(|s| attr(s, "w:val")).and_then(|v| v.parse::<u32>().ok()).filter(|&id| id != 0)
-        };
-        let heading_num = used.into_iter().max_by_key(|&(id, n)| (n, std::cmp::Reverse(id))).map(|(id, _)| id).or_else(from_style);
+        // the text's width in the body's section (the last), and the text's size (the document defaults')
+        let num = |el: Option<&&str>, a: &str| el.and_then(|e| attr(e, a)).and_then(|v| v.parse::<u32>().ok());
+        let body = sects.last().map(String::as_str).unwrap_or("");
+        let page = num(elements(body, "w:pgSz").first(), "w:w").unwrap_or(11906);
+        let margins = elements(body, "w:pgMar");
+        let side = num(margins.first(), "w:left").unwrap_or(1440) + num(margins.first(), "w:right").unwrap_or(1440);
+        let text_width = page.saturating_sub(side).max(2000);
+        let defaults = elements(&styles_xml, "w:docDefaults");
+        let font_size = defaults.first().and_then(|d| num(elements(d, "w:sz").first(), "w:val")).unwrap_or(22);
 
         let numbering = text(&parts, NUMBERING).unwrap_or_default();
         let max = |tag: &str, a: &str| elements(&numbering, tag).iter().filter_map(|e| attr(e, a)?.parse::<u32>().ok()).max();
         let next_abstract = max("w:abstractNum", "w:abstractNumId").map_or(0, |m| m + 1);
         let next_num = max("w:num", "w:numId").map_or(1, |m| m + 1);
-        Ok(Template { parts, root, sects, styles, heading_num, next_abstract, next_num })
+        Ok(Template { parts, root, sects, styles, text_width, font_size, next_abstract, next_num })
     }
 
     /// The .docx: the template's parts with the document's.
@@ -181,9 +176,20 @@ impl Template {
             set(&mut parts, FOOTNOTES, notes);
         }
 
-        // web links
+        // web links and pictures
         for (id, url) in &w.links {
             new_rels.push_str(&format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", esc(url)));
+        }
+        for (name, id, png) in &w.media {
+            new_rels.push_str(&format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{name}\"/>"));
+            parts.push((format!("word/media/{name}"), png.clone()));
+        }
+        if !w.media.is_empty() && !types.contains("Extension=\"png\"") {
+            types = types.replace("<Default ", "<Default Extension=\"png\" ContentType=\"image/png\"/><Default ");
+        }
+        // the brief's layout over the template's (author, 2026-12-13): text left-aligned, no coloured text
+        if let Some(styles) = text(&parts, "word/styles.xml") {
+            set(&mut parts, "word/styles.xml", house_style(&styles));
         }
         rels = rels.replace("</Relationships>", &format!("{new_rels}</Relationships>"));
         set(&mut parts, RELS, rels);
@@ -216,9 +222,46 @@ impl Template {
     }
 }
 
+/// The template's styles with the assignment brief's layout over them (author, 2026-12-13; to become settings): text
+/// aligned left rather than justified, no coloured text (every style's colour removed, so text, links and captions
+/// print in the default black), and lines spaced 1.5 unless the template sets a spacing of its own.
+fn house_style(styles: &str) -> String {
+    let mut s = styles.replace("<w:jc w:val=\"both\"/>", "<w:jc w:val=\"left\"/>").replace("<w:jc w:val=\"distribute\"/>", "<w:jc w:val=\"left\"/>");
+    while let Some(p) = s.find("<w:color ") {
+        let Some(e) = s[p..].find("/>") else { break };
+        s.replace_range(p..p + e + 2, "");
+    }
+    if let (Some(a), Some(b)) = (s.find("<w:pPrDefault>"), s.find("</w:pPrDefault>")) {
+        let block = &s[a..b];
+        let new = match block.find("<w:spacing ") {
+            Some(sp) if !block[sp..].split("/>").next().unwrap_or("").contains("w:line=") => {
+                format!("{}<w:spacing w:line=\"360\" w:lineRule=\"auto\" {}", &block[..sp], &block[sp + "<w:spacing ".len()..])
+            }
+            Some(_) => block.to_string(),
+            None if block.contains("<w:pPr>") => block.replacen("<w:pPr>", "<w:pPr><w:spacing w:line=\"360\" w:lineRule=\"auto\"/>", 1),
+            None => format!("{block}<w:pPr><w:spacing w:line=\"360\" w:lineRule=\"auto\"/></w:pPr>"),
+        };
+        s = format!("{}{new}{}", &s[..a], &s[b..]);
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_briefs_layout_over_the_template() {
+        let st = "<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"240\"/><w:jc w:val=\"both\"/></w:pPr></w:pPrDefault></w:docDefaults>\
+                  <w:style w:styleId=\"Caption\"><w:rPr><w:i/><w:color w:val=\"44546A\" w:themeColor=\"text2\"/></w:rPr></w:style>";
+        assert_eq!(
+            house_style(st),
+            "<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:line=\"360\" w:lineRule=\"auto\" w:after=\"240\"/><w:jc w:val=\"left\"/></w:pPr></w:pPrDefault></w:docDefaults>\
+             <w:style w:styleId=\"Caption\"><w:rPr><w:i/></w:rPr></w:style>"
+        );
+        let doubled = "<w:pPrDefault><w:pPr><w:spacing w:line=\"480\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault>";
+        assert_eq!(house_style(doubled), doubled, "a template's own spacing stays");
+    }
 
     #[test]
     fn elements_and_attributes() {

@@ -12,6 +12,7 @@
 //! Pure: no file or JavaScript access, so it runs and is tested natively; the plugin passes the files in.
 
 pub mod cite;
+pub mod math;
 mod package;
 pub mod read;
 mod xml;
@@ -34,6 +35,15 @@ pub struct Sources<'a> {
     /// The Word template (.docx or .dotx).
     pub template: &'a [u8],
     pub setup: read::Setup<'a>,
+    /// A figure's picture as a PNG (in the plugin: the PDF LaTeX made of it, rasterised by Obsidian's pdf.js), None
+    /// when there is none.
+    pub pictures: &'a dyn Fn(&read::Picture) -> Option<Image>,
+}
+
+/// A picture for the document: PNG bytes and the resolution they were made at, which gives their printed size.
+pub struct Image {
+    pub png: Vec<u8>,
+    pub dpi: f32,
 }
 
 /// The .docx's bytes and what could not be represented, one message each.
@@ -52,7 +62,7 @@ pub fn write(s: &Sources) -> Result<Written, String> {
     let cited = cited_keys(&blocks);
     let bib = cite::bibliography(s.bib, &cite::bbl_order(s.bbl), &cited, &mut warnings);
     let counts = word_counts(s.counts);
-    let mut w = xml::Writer::new(&template, &labels, &bib, &counts);
+    let mut w = xml::Writer::new(&template, &labels, &bib, &counts, s.pictures);
     w.document(&blocks);
     warnings.append(&mut w.warnings);
     let bytes = template.write(&w)?;

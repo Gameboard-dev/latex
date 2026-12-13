@@ -51,7 +51,7 @@ pub enum Block {
     Quote(Vec<Inline>),
     /// Displayed maths, as written (the environment's body), and its label when numbered.
     Display { tex: String, label: Option<String> },
-    Figure { label: Option<String>, caption: Vec<Inline> },
+    Figure { label: Option<String>, caption: Vec<Inline>, picture: Option<Picture> },
     Table { label: Option<String>, caption: Vec<Inline>, rows: Vec<Vec<Vec<Inline>>>, header: usize },
     /// A code listing (`listingEnv`): its label and caption.
     Listing { label: Option<String>, caption: Vec<Inline> },
@@ -60,12 +60,29 @@ pub enum Block {
     /// The title page: the `\newcommand{\tp<Field>}{...}` values before `\maketitlepage`.
     TitlePage(Vec<(String, String)>),
     Contents,
+    ListOfFigures,
+    ListOfTables,
     References,
     Terms,
     PageBreak,
     /// `\pagenumbering{arabic}`: the front matter ends, the main body begins.
     BodyStarts,
 }
+
+/// A figure's picture: where it is (the chapter's .tex name and its place among that chapter's pictures, from 0, as
+/// TikZ externalisation numbers them) and what it is (a TikZ picture's source, or an `\includegraphics` file).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub file: String,
+    pub index: usize,
+    pub label: Option<String>,
+    pub tikz: Option<String>,
+    pub graphics: Option<String>,
+}
+
+/// A line `expand` puts where an `\input` file starts and ends, so that each figure knows its chapter.
+const FILE_START: &str = "\u{0}file ";
+const FILE_END: &str = "\u{0}end";
 
 /// What the reader needs besides the text: the labelled lists' commands (`lists` in data.json: id prefix, command,
 /// label prefix) and the title page's command prefix and maker.
@@ -79,7 +96,7 @@ pub struct Setup<'a> {
 /// The document: main.tex's body with every `\input` read in its place (`input` gives a file's text by name, None if
 /// it is missing). The preamble's inputs (before `\begin{document}`) are not read.
 pub fn document(main: &str, input: &dyn Fn(&str) -> Option<String>, setup: &Setup) -> (Vec<Block>, Vec<String>) {
-    let mut r = Reader { setup, blocks: Vec::new(), warn: Vec::new(), appendix: false, fields: Vec::new() };
+    let mut r = Reader { setup, blocks: Vec::new(), warn: Vec::new(), appendix: false, fields: Vec::new(), files: Vec::new() };
     let mut lines = Vec::new();
     let body = main.split_once("\\begin{document}").map_or(main, |(_, b)| b);
     let body = body.split("\\end{document}").next().unwrap_or(body);
@@ -91,7 +108,7 @@ pub fn document(main: &str, input: &dyn Fn(&str) -> Option<String>, setup: &Setu
 /// One piece of text (a title-page field), read as a paragraph's text is.
 pub fn inline_text(s: &str) -> Vec<Inline> {
     let setup = Setup { lists: &[], title_prefix: "", make_title: "", listing_env: "" };
-    Reader { setup: &setup, blocks: Vec::new(), warn: Vec::new(), appendix: false, fields: Vec::new() }.inline(s)
+    Reader { setup: &setup, blocks: Vec::new(), warn: Vec::new(), appendix: false, fields: Vec::new(), files: Vec::new() }.inline(s)
 }
 
 struct Reader<'a> {
@@ -100,6 +117,8 @@ struct Reader<'a> {
     warn: Vec<String>,
     appendix: bool,
     fields: Vec<(String, String)>,
+    /// The `\input` files being read, innermost last, with the pictures seen in each so far.
+    files: Vec<(String, usize)>,
 }
 
 /// The text of a line before its comment (an unescaped `%`), trimmed at the end.
@@ -178,7 +197,11 @@ impl Reader<'_> {
             }
             if let Some(name) = command_arg(t, "input").or_else(|| command_arg(t, "include")) {
                 match input(name) {
-                    Some(sub) if depth < 8 => self.expand(&sub, input, out, depth + 1),
+                    Some(sub) if depth < 8 => {
+                        out.push(format!("{FILE_START}{name}"));
+                        self.expand(&sub, input, out, depth + 1);
+                        out.push(FILE_END.to_string());
+                    }
                     Some(_) => self.warn.push(format!("\\input{{{name}}}: nested too deeply, left out")),
                     None => self.warn.push(format!("\\input{{{name}}}: no such file in the output folder, left out")),
                 }
@@ -197,6 +220,14 @@ impl Reader<'_> {
             let t = lines[k].trim();
             k += 1;
             if t.is_empty() {
+                continue;
+            }
+            if let Some(name) = lines[k - 1].strip_prefix(FILE_START) {
+                self.files.push((name.to_string(), 0));
+                continue;
+            }
+            if lines[k - 1] == FILE_END {
+                self.files.pop();
                 continue;
             }
             // environments over several lines
@@ -308,6 +339,8 @@ impl Reader<'_> {
             n if n == self.setup.make_title && only => self.blocks.push(Block::TitlePage(std::mem::take(&mut self.fields))),
             "clearpage" | "newpage" | "cleardoublepage" if only => self.blocks.push(Block::PageBreak),
             "tableofcontents" if only => self.blocks.push(Block::Contents),
+            "listoffigures" if only => self.blocks.push(Block::ListOfFigures),
+            "listoftables" if only => self.blocks.push(Block::ListOfTables),
             "printreferences" | "printbibliography" => self.blocks.push(Block::References),
             "printterms" | "printglossary" | "printglossaries" => self.blocks.push(Block::Terms),
             "startappendices" | "appendix" if only => self.appendix = true,
@@ -352,7 +385,8 @@ impl Reader<'_> {
     fn float(&mut self, figure: bool, body: &[String]) {
         let (caption, label) = self.caption_label(body);
         if figure {
-            self.blocks.push(Block::Figure { label, caption });
+            let picture = self.picture(body, label.clone());
+            self.blocks.push(Block::Figure { label, caption, picture });
             return;
         }
         let mut rows = Vec::new();
@@ -384,6 +418,29 @@ impl Reader<'_> {
             }
         }
         self.blocks.push(Block::Table { label, caption, rows, header });
+    }
+
+    /// A figure's picture: its TikZ source or its \includegraphics file, numbered within its chapter.
+    fn picture(&mut self, body: &[String], label: Option<String>) -> Option<Picture> {
+        const END: &str = "\\end{tikzpicture}";
+        let all = body.join("\n");
+        let tikz = all.find("\\begin{tikzpicture}").and_then(|a| all.rfind(END).map(|b| all[a..b + END.len()].to_string()));
+        let graphics = all.find("\\includegraphics").and_then(|p| {
+            let at = p + "\\includegraphics".len();
+            let at = bracket(&all, at).map_or(at, |(_, e)| e);
+            group(&all, at).map(|(f, _)| f.to_string())
+        });
+        if tikz.is_none() && graphics.is_none() {
+            return None;
+        }
+        let (file, index) = match self.files.last_mut() {
+            Some((f, n)) => {
+                *n += 1;
+                (f.clone(), *n - 1)
+            }
+            None => (String::new(), 0),
+        };
+        Some(Picture { file, index, label, tikz, graphics })
     }
 
     fn caption_label(&mut self, body: &[String]) -> (Vec<Inline>, Option<String>) {
@@ -886,8 +943,10 @@ mod tests {
         assert_eq!(b[0], Block::Item { ordered: true, depth: 0, start: true, label: None, text: vec![Inline::Bold(vec![t("One:")]), t(" first")] });
         assert_eq!(b[1], Block::Item { ordered: false, depth: 1, start: true, label: None, text: vec![t("inner")] });
         assert_eq!(b[2], Block::Item { ordered: true, depth: 0, start: false, label: Some(vec![Inline::Bold(vec![t("H1")])]), text: vec![t("second")] });
-        let Block::Figure { label, caption } = &b[3] else { panic!("{:?}", b[3]) };
+        let Block::Figure { label, caption, picture } = &b[3] else { panic!("{:?}", b[3]) };
         assert_eq!((label.as_deref(), caption.len()), (Some("fig:p"), 3));
+        let p = picture.as_ref().unwrap();
+        assert_eq!((p.tikz.as_deref(), p.graphics.as_deref(), p.index), (Some("\\begin{tikzpicture}\n\\end{tikzpicture}"), None, 0));
         assert_eq!(b[4], Block::Table { label: Some("tab:c".into()), caption: vec![t("Cells.")], rows: vec![vec![vec![t("A")], vec![t("B")]], vec![vec![t("1")], vec![t("2%")]]], header: 1 });
         assert_eq!(b[5], Block::Display { tex: "x = 1".into(), label: None });
         assert_eq!(b[6], Block::Display { tex: "C = 2".into(), label: Some("eq:c".into()) });

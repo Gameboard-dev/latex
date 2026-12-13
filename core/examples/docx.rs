@@ -1,29 +1,34 @@
 //! Writes the Word document of an output folder outside Obsidian, as the plugin would (for trying the Word output on
 //! a copy of a real document):
 //!
-//!     cargo run --release -p latex-core --example docx -- <output folder> <template.docx> <out.docx> [bib name]
+//!     cargo run --release -p latex-core --example docx -- <output folder> <template.docx> <out.docx> [pictures folder]
 //!
-//! The folder holds main.tex, the chapters' .tex, the last build's main.aux and main.bbl, wordcounts.tex and the .bib
-//! (default `My Library.bib`).
+//! The folder holds main.tex, the chapters' .tex, the last build's main.aux and main.bbl, wordcounts.tex and
+//! `My Library.bib`. The pictures folder, if given, holds each figure's picture as `<label>.png` at 300 dpi, the
+//! label's `:` written `-` (`fig-design.png`); in the plugin they come from LaTeX's own PDFs of the pictures.
 
 use std::{fs, path::Path, time::Instant};
 
 use latex_core::convert::{parse_lists, DEFAULT_LISTS};
-use latex_core::docx::{read::Setup, write, Sources};
+use latex_core::docx::{read::Picture, read::Setup, write, Image, Sources};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 4 {
-        eprintln!("usage: docx <output folder> <template.docx> <out.docx> [bib name]");
+        eprintln!("usage: docx <output folder> <template.docx> <out.docx> [pictures folder]");
         std::process::exit(2);
     }
     let dir = Path::new(&a[1]);
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
-    let bib_name = a.get(4).map_or("My Library.bib", String::as_str);
-    let (main, aux, bbl, bib, counts) = (read("main.tex"), read("main.aux"), read("main.bbl"), read(bib_name), read("wordcounts.tex"));
+    let (main, aux, bbl, bib, counts) = (read("main.tex"), read("main.aux"), read("main.bbl"), read("My Library.bib"), read("wordcounts.tex"));
     let template = fs::read(&a[2]).expect("the template");
     let lists = parse_lists(DEFAULT_LISTS);
     let input = |name: &str| fs::read_to_string(dir.join(format!("{name}.tex"))).ok();
+    let pictures_dir = a.get(4).map(Path::new);
+    let pictures = |p: &Picture| {
+        let file = pictures_dir?.join(format!("{}.png", p.label.as_deref()?.replace(':', "-")));
+        Some(Image { png: fs::read(file).ok()?, dpi: 300.0 })
+    };
     let started = Instant::now();
     let sources = Sources {
         main: &main,
@@ -34,6 +39,7 @@ fn main() {
         counts: &counts,
         template: &template,
         setup: Setup { lists: &lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped" },
+        pictures: &pictures,
     };
     match write(&sources) {
         Ok(w) => {
