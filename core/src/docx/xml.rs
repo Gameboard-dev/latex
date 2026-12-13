@@ -1,0 +1,569 @@
+//! The document model written as WordprocessingML (the body of word/document.xml, the footnotes, the hyperlinks and
+//! list numbering it needs). Styles are the template's, by their standard ids (Heading1, Caption, TOCHeading,
+//! Bibliography, Quote, ListParagraph, TableGrid); a style the template lacks is left out and Word uses Normal.
+
+use std::collections::HashMap;
+
+use super::cite::{self, Bibliography};
+use super::package::Template;
+use super::read::{Block, Inline};
+
+/// Run formatting carried down through nested inlines.
+#[derive(Clone, Copy, Default)]
+struct Fmt {
+    bold: bool,
+    italic: bool,
+    mono: bool,
+    math: bool,
+    sup: bool,
+    /// Font size in half-points; 0 keeps the style's.
+    size: u32,
+    grey: bool,
+}
+
+pub struct Writer<'a> {
+    t: &'a Template,
+    labels: &'a HashMap<String, String>,
+    bib: &'a Bibliography,
+    counts: HashMap<&'a str, usize>,
+    total: usize,
+    pub body: String,
+    /// `<w:footnote>` elements, ids from 1.
+    pub footnotes: Vec<String>,
+    /// External hyperlinks: (relationship id, URL).
+    pub links: Vec<(String, String)>,
+    /// The list definitions this document adds: (abstractNumId, its XML) and (numId, abstractNumId, restart level).
+    pub abstracts: Vec<String>,
+    pub nums: Vec<(u32, u32, Option<u8>)>,
+    bullet: Option<(u32, u32)>,
+    ordered_abstract: Option<u32>,
+    /// The numId of the open ordered list at each depth.
+    ordered: Vec<u32>,
+    next_num: u32,
+    /// Label -> bookmark name, for the labels that have a bookmark.
+    marks: HashMap<String, String>,
+    mark_id: u32,
+    page_break: bool,
+    sections_used: usize,
+    pub warnings: Vec<String>,
+}
+
+pub fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            // characters XML 1.0 does not allow
+            c if (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r' => {}
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// A bookmark name Word accepts for a label (letters, digits and _, at most 40 characters, starting `_Ref` so that
+/// Word treats it as hidden, like its own cross-reference bookmarks).
+fn mark_name(label: &str, taken: &HashMap<String, String>) -> String {
+    let clean: String = label.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let mut name: String = format!("_Ref_{clean}").chars().take(40).collect();
+    let mut n = 2;
+    while taken.values().any(|v| *v == name) {
+        let suffix = format!("_{n}");
+        name = format!("_Ref_{clean}").chars().take(40 - suffix.len()).collect::<String>() + &suffix;
+        n += 1;
+    }
+    name
+}
+
+impl<'a> Writer<'a> {
+    pub fn new(t: &'a Template, labels: &'a HashMap<String, String>, bib: &'a Bibliography, counts: &'a [(String, usize)]) -> Writer<'a> {
+        Writer {
+            t,
+            labels,
+            bib,
+            counts: counts.iter().map(|(k, n)| (k.as_str(), *n)).collect(),
+            total: counts.iter().map(|c| c.1).sum(),
+            body: String::new(),
+            footnotes: Vec::new(),
+            links: Vec::new(),
+            abstracts: Vec::new(),
+            nums: Vec::new(),
+            bullet: None,
+            ordered_abstract: None,
+            ordered: Vec::new(),
+            next_num: t.next_num,
+            marks: HashMap::new(),
+            mark_id: 1000,
+            page_break: false,
+            sections_used: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn style(&self, id: &str) -> String {
+        if self.t.styles.contains(id) {
+            format!("<w:pStyle w:val=\"{id}\"/>")
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn document(&mut self, blocks: &[Block]) {
+        // every labelled heading, float and equation gets a bookmark, so that a reference before it can link to it
+        for b in blocks {
+            let label = match b {
+                Block::Heading { label, .. } | Block::Figure { label, .. } | Block::Table { label, .. } | Block::Display { label, .. } | Block::Listing { label, .. } => label,
+                _ => &None,
+            };
+            if let Some(l) = label {
+                let name = mark_name(l, &self.marks);
+                self.marks.insert(l.clone(), name);
+            }
+        }
+        for b in blocks {
+            self.block(b);
+        }
+    }
+
+    /// A page break waits until something follows it: a section break replaces it (it starts a page itself), and the
+    /// end of the document drops it, so neither leaves an empty page.
+    fn flush_break(&mut self) {
+        if std::mem::take(&mut self.page_break) {
+            self.body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+        }
+    }
+
+    /// The template's next section break (its page setup, headers and footers), if it has one left before its last.
+    fn section_break(&mut self) {
+        self.page_break = false;
+        if self.sections_used + 1 < self.t.sects.len() {
+            let s = &self.t.sects[self.sections_used];
+            self.body.push_str(&format!("<w:p><w:pPr>{s}</w:pPr></w:p>"));
+            self.sections_used += 1;
+        } else {
+            self.body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+        }
+    }
+
+    fn bookmark(&mut self, label: Option<&String>, inner: String) -> String {
+        match label.and_then(|l| self.marks.get(l)) {
+            Some(name) => {
+                self.mark_id += 1;
+                let id = self.mark_id;
+                format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>{inner}<w:bookmarkEnd w:id=\"{id}\"/>")
+            }
+            None => inner,
+        }
+    }
+
+    fn number(&mut self, label: Option<&String>, fallback: &str) -> String {
+        match label.and_then(|l| self.labels.get(l)) {
+            Some(n) => n.clone(),
+            None => fallback.to_string(),
+        }
+    }
+
+    fn block(&mut self, b: &Block) {
+        if !matches!(b, Block::PageBreak | Block::BodyStarts) {
+            self.flush_break();
+        }
+        match b {
+            Block::Heading { level, numbered, appendix, label, text } => self.heading(*level, *numbered, *appendix, label.as_ref(), text),
+            Block::Para(text) => {
+                let runs = self.inlines(text, Fmt::default());
+                self.body.push_str(&format!("<w:p>{runs}</w:p>"));
+            }
+            Block::Quote(text) => {
+                let (style, runs) = (self.style("Quote"), self.inlines(text, Fmt::default()));
+                self.body.push_str(&format!("<w:p><w:pPr>{style}</w:pPr>{runs}</w:p>"));
+            }
+            Block::Item { ordered, depth, start, label, text } => self.item(*ordered, *depth, *start, label.as_deref(), text),
+            Block::WordCount(key) => {
+                let n = self.counts.get(key.as_str()).map(|n| crate::docx::thousands(*n)).unwrap_or_else(|| "??".into());
+                let run = self.run(&format!("Word count: {n}"), Fmt { italic: true, size: 20, ..Fmt::default() });
+                self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/></w:pPr>{run}</w:p>"));
+            }
+            Block::TitlePage(fields) => self.title_page(fields),
+            Block::Contents => {
+                let style = self.style("TOCHeading");
+                let fallback = if style.is_empty() { "<w:rPr><w:b/></w:rPr>" } else { "" };
+                self.body.push_str(&format!("<w:p><w:pPr>{style}</w:pPr><w:r>{fallback}<w:t>Contents</w:t></w:r></w:p>"));
+                // a TOC field Word fills when it opens the document (dirty) from the Heading 1-3 paragraphs
+                self.body.push_str(
+                    "<w:p><w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText></w:r>\
+                     <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Right-click and choose Update Field to show the table of contents.</w:t></w:r>\
+                     <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
+                );
+            }
+            Block::References => self.references(),
+            Block::Terms => {} // the glossary's list: a later step
+            Block::PageBreak => self.page_break = true,
+            Block::BodyStarts => self.section_break(),
+            Block::Figure { label, caption } => {
+                let n = self.number(label.as_ref(), "?");
+                let note = self.run("[The picture is a later step of the Word output.]", Fmt { italic: true, grey: true, ..Fmt::default() });
+                self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/><w:jc w:val=\"center\"/></w:pPr>{note}</w:p>"));
+                self.caption("Figure", &n, label.as_ref(), caption);
+            }
+            Block::Table { label, caption, rows, header } => {
+                let n = self.number(label.as_ref(), "?");
+                self.caption("Table", &n, label.as_ref(), caption);
+                self.table(rows, *header);
+            }
+            Block::Listing { label, caption } => {
+                let n = self.number(label.as_ref(), "?");
+                let note = self.run("[Code listings are a later step of the Word output.]", Fmt { italic: true, grey: true, ..Fmt::default() });
+                self.body.push_str(&format!("<w:p>{note}</w:p>"));
+                self.caption("Listing", &n, label.as_ref(), caption);
+            }
+            Block::Display { tex, label } => {
+                // the TeX as written until equations are converted (a later step), with LaTeX's number
+                let tex_run = self.run(tex, Fmt { math: true, ..Fmt::default() });
+                let number = match label {
+                    Some(_) => {
+                        let n = self.number(label.as_ref(), "?");
+                        format!("<w:r><w:tab/><w:t>({})</w:t></w:r>", esc(&n))
+                    }
+                    None => String::new(),
+                };
+                let inner = self.bookmark(label.as_ref(), tex_run);
+                self.body.push_str(&format!("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>{inner}{number}</w:p>"));
+            }
+        }
+    }
+
+    fn heading(&mut self, level: u8, numbered: bool, appendix: bool, label: Option<&String>, text: &[Inline]) {
+        let runs = self.inlines(text, Fmt::default());
+        if level >= 4 {
+            // \paragraph: a bold lead-in; the template keeps Heading 4 and 5 for its own purposes
+            let runs = self.inlines(text, Fmt { bold: true, ..Fmt::default() });
+            let inner = self.bookmark(label, runs);
+            self.body.push_str(&format!("<w:p><w:pPr><w:keepNext/></w:pPr>{inner}</w:p>"));
+            return;
+        }
+        // Word numbers the chapters with the template's heading list; the appendices are lettered by LaTeX, so their
+        // letter is written as text, as is every number when the template has no heading list
+        let (num, prefix) = match (numbered, appendix, self.t.heading_num) {
+            (true, false, Some(id)) => (format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{id}\"/></w:numPr>", level - 1), String::new()),
+            (true, _, _) => {
+                let n = self.number(label, "");
+                ("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".to_string(), if n.is_empty() { n } else { format!("{n}\u{2002}") })
+            }
+            (false, _, _) => ("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".to_string(), String::new()),
+        };
+        let style = self.style(&format!("Heading{level}"));
+        let prefix = if prefix.is_empty() { prefix } else { self.run(&prefix, Fmt::default()) };
+        let inner = self.bookmark(label, format!("{prefix}{runs}"));
+        self.body.push_str(&format!("<w:p><w:pPr>{style}{num}</w:pPr>{inner}</w:p>"));
+    }
+
+    fn caption(&mut self, kind: &str, n: &str, label: Option<&String>, caption: &[Inline]) {
+        let style = self.style("Caption");
+        // "Figure 3:" with a SEQ field, so Word's Insert Table of Figures and Cross-reference know it; the field's
+        // shown value is LaTeX's number
+        let seq = format!(
+            "<w:r><w:t xml:space=\"preserve\">{kind} </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> SEQ {kind} \\* ARABIC </w:instrText></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>{}</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:t xml:space=\"preserve\">: </w:t></w:r>",
+            esc(n)
+        );
+        let runs = self.inlines(caption, Fmt::default());
+        let inner = self.bookmark(label, seq);
+        let keep = if kind == "Table" { "<w:keepNext/>" } else { "" };
+        self.body.push_str(&format!("<w:p><w:pPr>{style}{keep}</w:pPr>{inner}{runs}</w:p>"));
+    }
+
+    fn table(&mut self, rows: &[Vec<Vec<Inline>>], header: usize) {
+        let style = if self.t.styles.contains("TableGrid") { "<w:tblStyle w:val=\"TableGrid\"/>" } else { "" };
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let mut x = format!("<w:tbl><w:tblPr>{style}<w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
+        for _ in 0..cols {
+            x.push_str("<w:gridCol/>");
+        }
+        x.push_str("</w:tblGrid>");
+        for (r, row) in rows.iter().enumerate() {
+            let head = r < header;
+            x.push_str(if head { "<w:tr><w:trPr><w:tblHeader/></w:trPr>" } else { "<w:tr>" });
+            for c in 0..cols {
+                let runs = row.get(c).map(|cell| self.inlines(cell, Fmt { bold: head, ..Fmt::default() })).unwrap_or_default();
+                x.push_str(&format!("<w:tc><w:p><w:pPr><w:spacing w:after=\"0\"/><w:jc w:val=\"left\"/></w:pPr>{runs}</w:p></w:tc>"));
+            }
+            x.push_str("</w:tr>");
+        }
+        x.push_str("</w:tbl><w:p/>");
+        self.body.push_str(&x);
+    }
+
+    fn item(&mut self, ordered: bool, depth: u8, start: bool, label: Option<&[Inline]>, text: &[Inline]) {
+        let style = self.style("ListParagraph");
+        let runs = self.inlines(text, Fmt::default());
+        if let Some(label) = label {
+            // a labelled item (\item[\textbf{H1}]): the label in place of a number, hanging
+            let lab = self.inlines(label, Fmt::default());
+            let left = 720 * (depth as u32 + 1) + 360;
+            self.body.push_str(&format!(
+                "<w:p><w:pPr>{style}<w:tabs><w:tab w:val=\"left\" w:pos=\"{left}\"/></w:tabs><w:ind w:left=\"{left}\" w:hanging=\"{}\"/></w:pPr>{lab}<w:r><w:tab/></w:r>{runs}</w:p>",
+                720 + 360
+            ));
+            return;
+        }
+        let id = if ordered { self.ordered_num(depth, start) } else { self.bullet_num() };
+        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>{runs}</w:p>"));
+    }
+
+    fn bullet_num(&mut self) -> u32 {
+        if let Some((_, num)) = self.bullet {
+            return num;
+        }
+        let a = self.t.next_abstract + self.abstracts.len() as u32;
+        let marks = ["\u{2022}", "\u{2013}", "\u{2022}", "\u{2013}"];
+        let lvls: String = (0..4)
+            .map(|i| {
+                format!(
+                    "<w:lvl w:ilvl=\"{i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"{}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
+                    marks[i],
+                    720 * (i + 1)
+                )
+            })
+            .collect();
+        self.abstracts.push(format!("<w:abstractNum w:abstractNumId=\"{a}\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{lvls}</w:abstractNum>"));
+        let num = self.next_num;
+        self.next_num += 1;
+        self.nums.push((num, a, None));
+        self.bullet = Some((a, num));
+        num
+    }
+
+    /// An ordered list's numId: a new one at the list's first item, so that each list counts from 1.
+    fn ordered_num(&mut self, depth: u8, start: bool) -> u32 {
+        let a = match self.ordered_abstract {
+            Some(a) => a,
+            None => {
+                let a = self.t.next_abstract + self.abstracts.len() as u32;
+                let fmts = [("decimal", "%1."), ("lowerLetter", "(%2)"), ("lowerRoman", "%3."), ("decimal", "%4.")];
+                let lvls: String = fmts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (f, t))| {
+                        format!(
+                            "<w:lvl w:ilvl=\"{i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{f}\"/><w:lvlText w:val=\"{t}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
+                            720 * (i + 1)
+                        )
+                    })
+                    .collect();
+                self.abstracts.push(format!("<w:abstractNum w:abstractNumId=\"{a}\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{lvls}</w:abstractNum>"));
+                self.ordered_abstract = Some(a);
+                a
+            }
+        };
+        let d = depth as usize;
+        if start || self.ordered.len() <= d {
+            let num = self.next_num;
+            self.next_num += 1;
+            self.nums.push((num, a, Some(depth)));
+            self.ordered.truncate(d);
+            self.ordered.resize(d + 1, num);
+            self.ordered[d] = num;
+        }
+        self.ordered[d]
+    }
+
+    /// The title page, as the example preamble's \maketitlepage lays it out, in the template's Title style.
+    fn title_page(&mut self, fields: &[(String, String)]) {
+        let get = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).filter(|v| !v.trim().is_empty());
+        let mut lines: Vec<(String, &str, u32)> = Vec::new(); // (text, style or "", half-points)
+        let mut add = |text: Option<String>, style: &'static str, size: u32| {
+            if let Some(t) = text {
+                lines.push((t, style, size));
+            }
+        };
+        add(get("University"), "", 28);
+        add(get("Department"), "", 28);
+        add(Some(String::new()), "", 24);
+        add(get("Title"), "Title", 0);
+        add(get("Subtitle"), "", 32);
+        add(Some(String::new()), "", 24);
+        add(get("Author"), "", 28);
+        add(get("StudentId").map(|v| format!("Student ID: {v}")), "", 28);
+        add(Some(String::new()), "", 24);
+        add(Some("A dissertation submitted in partial fulfilment of the requirements for the degree of".into()), "", 24);
+        add(get("Degree"), "", 28);
+        add(Some(String::new()), "", 24);
+        add(get("Supervisor").map(|v| format!("Supervisor: {v}")), "", 24);
+        add(get("Module").map(|v| format!("Module: {v}")), "", 24);
+        if self.total > 0 || get("WordCountNote").is_some() {
+            let note = get("WordCountNote").map(|n| format!(" {n}")).unwrap_or_default();
+            add(Some(format!("Word count: {}{note}", crate::docx::thousands(self.total))), "", 24);
+        }
+        add(get("Date"), "", 24);
+        for (text, style, size) in lines {
+            let st = if style.is_empty() { String::new() } else { self.style(style) };
+            let runs = if text.is_empty() {
+                String::new()
+            } else {
+                // a field may hold LaTeX (\&, $x$), as in the PDF
+                let inl = super::read::inline_text(&text);
+                self.inlines(&inl, Fmt { size, ..Fmt::default() })
+            };
+            self.body.push_str(&format!("<w:p><w:pPr>{st}<w:jc w:val=\"center\"/></w:pPr>{runs}</w:p>"));
+        }
+        self.section_break();
+    }
+
+    fn references(&mut self) {
+        let style = self.style("Heading1");
+        self.body.push_str(&format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr><w:r><w:t>References</w:t></w:r></w:p>"));
+        let style = self.style("Bibliography");
+        let entries = self.bib.entries.clone();
+        for (k, (_, label, runs)) in entries.iter().enumerate() {
+            self.mark_id += 1;
+            let id = self.mark_id;
+            let mut x = format!(
+                "<w:p><w:pPr>{style}<w:tabs><w:tab w:val=\"left\" w:pos=\"567\"/></w:tabs><w:ind w:left=\"567\" w:hanging=\"567\"/><w:jc w:val=\"left\"/></w:pPr>\
+                 <w:bookmarkStart w:id=\"{id}\" w:name=\"_Bib{}\"/><w:r><w:t>{}</w:t></w:r><w:bookmarkEnd w:id=\"{id}\"/><w:r><w:tab/></w:r>",
+                k + 1,
+                esc(label)
+            );
+            for r in runs {
+                let f = Fmt { bold: r.bold, italic: r.italic, sup: r.sup, ..Fmt::default() };
+                match &r.url {
+                    Some(url) => {
+                        let id = self.link(url);
+                        x.push_str(&format!("<w:hyperlink r:id=\"{id}\" w:history=\"1\">{}</w:hyperlink>", self.run_styled(&r.text, f, "Hyperlink")));
+                    }
+                    None => x.push_str(&self.run(&r.text, f)),
+                }
+            }
+            x.push_str("</w:p>");
+            self.body.push_str(&x);
+        }
+    }
+
+    fn link(&mut self, url: &str) -> String {
+        let id = format!("rIdDocx{}", self.links.len() + 1);
+        self.links.push((id.clone(), url.to_string()));
+        id
+    }
+
+    fn rpr(&self, f: Fmt, style: &str) -> String {
+        let mut p = String::new();
+        if !style.is_empty() && self.t.styles.contains(style) {
+            p.push_str(&format!("<w:rStyle w:val=\"{style}\"/>"));
+        }
+        if f.mono {
+            p.push_str("<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>");
+        } else if f.math {
+            p.push_str("<w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/>");
+        }
+        if f.bold {
+            p.push_str("<w:b/>");
+        }
+        if f.italic {
+            p.push_str("<w:i/>");
+        }
+        if f.grey {
+            p.push_str("<w:color w:val=\"808080\"/>");
+        }
+        if f.size > 0 {
+            p.push_str(&format!("<w:sz w:val=\"{}\"/>", f.size));
+        }
+        if f.sup {
+            p.push_str("<w:vertAlign w:val=\"superscript\"/>");
+        }
+        if p.is_empty() {
+            p
+        } else {
+            format!("<w:rPr>{p}</w:rPr>")
+        }
+    }
+
+    fn run(&self, text: &str, f: Fmt) -> String {
+        self.run_styled(text, f, "")
+    }
+
+    fn run_styled(&self, text: &str, f: Fmt, style: &str) -> String {
+        format!("<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>", self.rpr(f, style), esc(text))
+    }
+
+    fn inlines(&mut self, v: &[Inline], f: Fmt) -> String {
+        let mut x = String::new();
+        for i in v {
+            match i {
+                Inline::Text(t) => x.push_str(&self.run(t, f)),
+                Inline::Bold(v) => x.push_str(&self.inlines(v, Fmt { bold: true, ..f })),
+                Inline::Italic(v) => x.push_str(&self.inlines(v, Fmt { italic: !f.italic, ..f })),
+                Inline::Mono(v) => x.push_str(&self.inlines(v, Fmt { mono: true, ..f })),
+                Inline::Math(tex) => x.push_str(&self.run(tex, Fmt { math: true, ..f })),
+                Inline::Break => x.push_str("<w:r><w:br/></w:r>"),
+                Inline::Link { url, text } => {
+                    let id = self.link(url);
+                    let mut inner = String::new();
+                    for t in text {
+                        // a link's text keeps the template's Hyperlink style
+                        let s = match t {
+                            Inline::Text(s) => s.clone(),
+                            other => plain(std::slice::from_ref(other)),
+                        };
+                        inner.push_str(&self.run_styled(&s, f, "Hyperlink"));
+                    }
+                    x.push_str(&format!("<w:hyperlink r:id=\"{id}\" w:history=\"1\">{inner}</w:hyperlink>"));
+                }
+                Inline::Ref { label, eq } => {
+                    let n = match self.labels.get(label) {
+                        Some(n) => n.clone(),
+                        None => {
+                            self.warnings.push(format!("\\ref{{{label}}}: no number in main.aux, printed as ??"));
+                            "??".into()
+                        }
+                    };
+                    let n = if *eq { format!("({n})") } else { n };
+                    let run = self.run(&n, f);
+                    // in the text's colour: a reference links to its target without looking like a web link
+                    match self.marks.get(label) {
+                        Some(m) => x.push_str(&format!("<w:hyperlink w:anchor=\"{m}\" w:history=\"1\">{run}</w:hyperlink>")),
+                        None => x.push_str(&run),
+                    }
+                }
+                Inline::Cite(c) => {
+                    let (lead, pieces) = cite::in_text(c, self.bib);
+                    if !lead.is_empty() {
+                        x.push_str(&self.run(&lead, f));
+                    }
+                    for (text, n) in pieces {
+                        let run = self.run(&text, f);
+                        match n {
+                            // the number links to its entry, in the text's colour (author, 2026-12-13)
+                            Some(n) => x.push_str(&format!("<w:hyperlink w:anchor=\"_Bib{n}\" w:history=\"1\">{run}</w:hyperlink>")),
+                            None => x.push_str(&run),
+                        }
+                    }
+                }
+                Inline::Note(v) => {
+                    let id = self.footnotes.len() + 1;
+                    let runs = self.inlines(v, Fmt { size: 20, ..Fmt::default() });
+                    let style = self.style("FootnoteText");
+                    self.footnotes.push(format!(
+                        "<w:footnote w:id=\"{id}\"><w:p><w:pPr>{style}<w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/><w:sz w:val=\"20\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr><w:sz w:val=\"20\"/></w:rPr><w:t xml:space=\"preserve\"> </w:t></w:r>{runs}</w:p></w:footnote>"
+                    ));
+                    x.push_str(&format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{id}\"/></w:r>"));
+                }
+            }
+        }
+        x
+    }
+}
+
+/// Inlines as plain text (a link's text).
+fn plain(v: &[Inline]) -> String {
+    v.iter()
+        .map(|i| match i {
+            Inline::Text(t) | Inline::Math(t) => t.clone(),
+            Inline::Bold(v) | Inline::Italic(v) | Inline::Mono(v) | Inline::Note(v) => plain(v),
+            Inline::Link { text, .. } => plain(text),
+            Inline::Ref { label, .. } => label.clone(),
+            Inline::Cite(_) | Inline::Break => String::new(),
+        })
+        .collect()
+}

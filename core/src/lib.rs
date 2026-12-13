@@ -4,7 +4,7 @@
 //! status bar; the chapters and logs may be in the vault or anywhere on the computer (files). The compiled PDF is shown
 //! beside the chapter notes and scrolled with them (scroll), through the build's SyncTeX file (synctex). In Obsidian
 //! only, the glossary's entries and the appendix's sections may be coloured by whether the document refers to them
-//! (used decides, shown draws).
+//! (used decides, shown draws). The same output may also be written as a Word document (docx).
 
 pub use obsidian_kit::js; // shared with the other plugins (../../shared)
 
@@ -12,6 +12,7 @@ mod app;
 mod compile;
 mod device;
 pub mod convert;
+pub mod docx;
 mod files;
 mod ignis;
 mod host;

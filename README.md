@@ -32,6 +32,7 @@ and file, and how the plugin meets Obsidian's [Developer policies](https://docs.
 - [Builds, fast preview and the PDF pane](docs/builds-and-preview.md).
 - [Word counts](docs/word-counts.md).
 - [Fast preview: design notes](docs/fast-preview-design.md).
+- [The Word document](docs/docx.md): the .docx written from the same output (in progress).
 - [Disclosures and compliance](docs/disclosures.md): programs run, network use, files, and Obsidian's policies.
 
 ## Features
@@ -480,7 +481,8 @@ them with the notes in `.github/release-notes/<version>.md`. After a change to t
 
 Dependencies: `regex-lite`, `shlex` (splitting the compile command without a shell), `percent-encoding`, `serde_json`,
 `xxhash-rust` (telling a hand edit of a `.tex` from the plugin's own), `miniz_oxide` (PDF streams), and `serde` with
-`serde-wasm-bindgen` for the settings.
+`serde-wasm-bindgen` for the settings; for the Word document, `hayagriva` with `biblatex` (the IEEE bibliography from
+the .bib) and `zip` with `flate2` (the .docx package).
 
 ## Licence
 
