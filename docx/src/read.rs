@@ -24,6 +24,29 @@ pub enum Inline {
     Link { url: String, text: Vec<Inline> },
     /// `\\`: a line break.
     Break,
+    /// A glossary entry used in the text (`\gls{key}` and its forms): printed as the entry's text (TermDef).
+    Term { key: String, form: TermForm },
+}
+
+/// How a glossary entry is printed in the text: `\gls`, `\Gls`, `\glspl`, `\Glspl`, or `\glslink{key}{text}`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TermForm {
+    Plain,
+    Capital,
+    Plural,
+    CapitalPlural,
+    Text(Vec<Inline>),
+}
+
+/// A glossary entry as the glossary's .tex defines it, `\term[text]{key}{name}{long form}{description}` (the
+/// example preamble's command; `termCommand` in data.json): what the text prints, and what the list prints.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TermDef {
+    pub key: String,
+    pub name: Vec<Inline>,
+    pub text: Vec<Inline>,
+    pub long: Vec<Inline>,
+    pub description: Vec<Inline>,
 }
 
 /// One citation command: its keys, each with its prenote and postnote, and whether it names the authors (`\citet`).
@@ -94,6 +117,8 @@ pub struct Setup<'a> {
     pub title_prefix: &'a str,
     pub make_title: &'a str,
     pub listing_env: &'a str,
+    /// The glossary entry command (`term`).
+    pub term: &'a str,
 }
 
 /// The document: main.tex's body with every `\input` read in its place (`input` gives a file's text by name, None if
@@ -108,9 +133,46 @@ pub fn document(main: &str, input: &dyn Fn(&str) -> Option<String>, setup: &Setu
     (r.blocks, r.warn)
 }
 
+/// The glossary's entries: the `\term` lines of the files main.tex reads before `\begin{document}` (the glossary's
+/// .tex is read in the preamble, its entries being definitions).
+pub fn terms(main: &str, input: &dyn Fn(&str) -> Option<String>, setup: &Setup) -> Vec<TermDef> {
+    let mut r = Reader { setup, blocks: Vec::new(), warn: Vec::new(), appendix: false, fields: Vec::new(), files: Vec::new() };
+    let preamble = main.split("\\begin{document}").next().unwrap_or("");
+    let mut lines = Vec::new();
+    r.expand(preamble, input, &mut lines, 0);
+    let cmd = format!("\\{}", setup.term);
+    let mut out = Vec::new();
+    for l in &lines {
+        let Some(rest) = l.trim().strip_prefix(cmd.as_str()) else { continue };
+        let (text, at) = match bracket(rest, 0) {
+            Some((t, e)) => (Some(t.to_string()), e),
+            None => (None, 0),
+        };
+        let mut args = Vec::new();
+        let mut at = at;
+        while args.len() < 4 {
+            let Some((g, e)) = group(rest, at) else { break };
+            args.push(g.to_string());
+            at = e;
+        }
+        if args.len() < 4 {
+            continue;
+        }
+        let name = r.inline(&args[1]);
+        out.push(TermDef {
+            key: args[0].clone(),
+            text: text.map(|t| r.inline(&t)).unwrap_or_else(|| name.clone()),
+            name,
+            long: r.inline(&args[2]),
+            description: r.inline(&args[3]),
+        });
+    }
+    out
+}
+
 /// One piece of text (a title-page field), read as a paragraph's text is.
 pub fn inline_text(s: &str) -> Vec<Inline> {
-    let setup = Setup { lists: &[], title_prefix: "", make_title: "", listing_env: "" };
+    let setup = Setup { lists: &[], title_prefix: "", make_title: "", listing_env: "", term: "term" };
     Reader { setup: &setup, blocks: Vec::new(), warn: Vec::new(), appendix: false, fields: Vec::new(), files: Vec::new() }.inline(s)
 }
 
@@ -799,23 +861,23 @@ impl Inlines<'_, '_> {
                 self.push(Inline::Cite(Cite { narrative, ..cite }));
                 end
             }
-            "gls" | "Gls" | "glspl" | "Glspl" | "glstext" | "acrshort" => match arg(at) {
-                // the glossary in Word is a later step: the entry's key stands for its text for now
+            "gls" | "Gls" | "glspl" | "Glspl" | "glstext" | "Glstext" | "acrshort" => match arg(at) {
                 Some((key, end)) => {
-                    let plural = name.ends_with("pl");
-                    self.text.push_str(key);
-                    if plural {
-                        self.text.push('s');
-                    }
+                    let form = match name.as_str() {
+                        "Gls" | "Glstext" => TermForm::Capital,
+                        "glspl" => TermForm::Plural,
+                        "Glspl" => TermForm::CapitalPlural,
+                        _ => TermForm::Plain,
+                    };
+                    self.push(Inline::Term { key: key.to_string(), form });
                     end
                 }
                 None => at,
             },
-            "glslink" => match arg(at).and_then(|(_, e)| arg(e)) {
-                Some((t, end)) => {
+            "glslink" => match arg(at).and_then(|(key, e)| arg(e).map(|(t, end)| (key, t, end))) {
+                Some((key, t, end)) => {
                     let inner = self.sub(t);
-                    self.flush();
-                    self.out.extend(inner);
+                    self.push(Inline::Term { key: key.to_string(), form: TermForm::Text(inner) });
                     end
                 }
                 None => at,
@@ -933,7 +995,7 @@ mod tests {
         static LISTS: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
         // the plugin's default labelled lists (`lists` in data.json: rq rqref RQ, hyp hypref H)
         let lists = LISTS.get_or_init(|| vec![("rq".into(), "rqref".into(), "RQ".into()), ("hyp".into(), "hypref".into(), "H".into())]);
-        Setup { lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped" }
+        Setup { lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped", term: "term" }
     }
 
     fn read(main: &str, files: &[(&str, &str)]) -> (Vec<Block>, Vec<String>) {
@@ -1021,6 +1083,27 @@ mod tests {
         assert_eq!(b[0], Block::Heading { level: 1, numbered: false, appendix: false, label: None, text: vec![t("Glossary")] });
         assert_eq!(b[1..3], [Block::Terms, Block::References]);
         assert_eq!(b[3], Block::Heading { level: 2, numbered: true, appendix: true, label: Some("app:power".into()), text: vec![t("Power")] });
+    }
+
+    #[test]
+    fn glossary_entries_and_their_uses() {
+        let main = "\\input{0-preamble}\n\\input{Terms}\n\\begin{document}\nThe \\gls{SNR}, \\Glspl{calibrationset} and \\glslink{AP}{average precision}.\n\\end{document}";
+        let terms = "% Generated\n\\term{SNR}{SNR}{Signal-to-Noise Ratio}{Signal against noise.}\n\\term[calibration set]{calibrationset}{Calibration Set}{}{Inputs, see \\gls{SNR}.}\n";
+        let files = [("Terms", terms)];
+        let t = terms_of(main, &files);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].key.as_str(), &t[0].text, &t[0].long), ("SNR", &vec![self::t("SNR")], &vec![self::t("Signal-to-Noise Ratio")]));
+        assert_eq!(t[1].text, vec![self::t("calibration set")]);
+        let (b, _) = read(main, &files);
+        let Block::Para(p) = &b[0] else { panic!("{b:?}") };
+        assert_eq!(p[1], Inline::Term { key: "SNR".into(), form: TermForm::Plain });
+        assert_eq!(p[3], Inline::Term { key: "calibrationset".into(), form: TermForm::CapitalPlural });
+        assert_eq!(p[5], Inline::Term { key: "AP".into(), form: TermForm::Text(vec![self::t("average precision")]) });
+    }
+
+    fn terms_of(main: &str, files: &[(&str, &str)]) -> Vec<TermDef> {
+        let files: Vec<(String, String)> = files.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        terms(main, &|n| files.iter().find(|f| f.0 == n).map(|f| f.1.clone()), &setup())
     }
 
     #[test]

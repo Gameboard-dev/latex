@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::cite::{self, Bibliography};
 use super::math;
 use super::package::Template;
-use super::read::{Block, Inline, Picture};
+use super::read::{Block, Inline, Picture, TermDef, TermForm};
 use super::Image;
 
 /// Run formatting carried down through nested inlines.
@@ -26,6 +26,11 @@ pub struct Writer<'a> {
     labels: &'a HashMap<String, String>,
     bib: &'a Bibliography,
     pictures: &'a dyn Fn(&Picture) -> Option<Image>,
+    /// The glossary's entries (read::terms), the keys the text uses, and whether the document prints the list
+    /// (`\printterms`), so that an entry in the text links to it.
+    terms: &'a [TermDef],
+    used_terms: Vec<String>,
+    term_list: bool,
     total: usize,
     /// Pictures to add as parts: (part name in word/media, relationship id, PNG bytes).
     pub media: Vec<(String, String, Vec<u8>)>,
@@ -96,12 +101,16 @@ impl<'a> Writer<'a> {
         bib: &'a Bibliography,
         counts: &'a [(String, usize)],
         pictures: &'a dyn Fn(&Picture) -> Option<Image>,
+        terms: &'a [TermDef],
     ) -> Writer<'a> {
         Writer {
             t,
             labels,
             bib,
             pictures,
+            terms,
+            used_terms: Vec::new(),
+            term_list: false,
             total: counts.iter().map(|c| c.1).sum(),
             media: Vec::new(),
             drawing_id: 0,
@@ -179,8 +188,57 @@ impl<'a> Writer<'a> {
                 }
                 Inline::Note(_) => String::new(),
                 Inline::Break => " ".into(),
+                Inline::Term { key, form } => match form {
+                    TermForm::Text(t) => self.flat(t),
+                    _ => self.flat(&self.term_text(key, form)),
+                },
             })
             .collect()
+    }
+
+    /// What the text prints for a glossary entry: its text, capitalised or plural as the command asks; the key when
+    /// the glossary has no such entry.
+    fn term_text(&self, key: &str, form: &TermForm) -> Vec<Inline> {
+        let Some(t) = self.terms.iter().find(|t| t.key == key) else { return vec![Inline::Text(key.to_string())] };
+        let mut v = t.text.clone();
+        if matches!(form, TermForm::Capital | TermForm::CapitalPlural) {
+            if let Some(Inline::Text(s)) = v.first_mut() {
+                let mut c = s.chars();
+                if let Some(f) = c.next() {
+                    *s = f.to_uppercase().collect::<String>() + c.as_str();
+                }
+            }
+        }
+        if matches!(form, TermForm::Plural | TermForm::CapitalPlural) {
+            v.push(Inline::Text("s".into()));
+        }
+        v
+    }
+
+    /// The glossary's list where the document prints it (`\printterms`): the entries the text uses, in the order of
+    /// their keys as the PDF's list sorts them, each its name (with its long form) in bold and its description below,
+    /// as glossaries' altlist style sets them. No page numbers (Word's own layout).
+    fn term_list(&mut self) {
+        let mut entries: Vec<&TermDef> = self.terms.iter().filter(|t| self.used_terms.contains(&t.key)).collect();
+        // makeglossaries sorts the keys without regard to case (precision before PTQ)
+        entries.sort_by_key(|t| t.key.to_lowercase());
+        let entries: Vec<TermDef> = entries.into_iter().cloned().collect();
+        for t in entries {
+            let mut name = self.inlines(&t.name, Fmt { bold: true, ..Fmt::default() });
+            if !t.long.is_empty() {
+                name.push_str(&self.run(" (", Fmt { bold: true, ..Fmt::default() }));
+                name.push_str(&self.inlines(&t.long, Fmt { bold: true, ..Fmt::default() }));
+                name.push_str(&self.run(")", Fmt { bold: true, ..Fmt::default() }));
+            }
+            self.mark_id += 1;
+            let id = self.mark_id;
+            let mark = term_mark(&t.key);
+            self.body.push_str(&format!(
+                "<w:p><w:pPr><w:keepNext/><w:spacing w:after=\"0\"/></w:pPr><w:bookmarkStart w:id=\"{id}\" w:name=\"{mark}\"/>{name}<w:bookmarkEnd w:id=\"{id}\"/></w:p>"
+            ));
+            let desc = self.inlines(&t.description, Fmt::default());
+            self.body.push_str(&format!("<w:p><w:pPr><w:ind w:left=\"567\"/></w:pPr>{desc}</w:p>"));
+        }
     }
 
     /// The key of block `i`'s bookmark: its label, or its place.
@@ -191,6 +249,40 @@ impl<'a> Writer<'a> {
     /// The entries of the contents and of the lists of figures and tables, gathered before the document is written,
     /// since the contents come first. Numbers are LaTeX's (main.aux), or counted for a heading without a label.
     fn outline(&mut self, blocks: &[Block]) {
+        // the glossary entries the text uses, which the list prints (as glossaries prints only those)
+        fn walk(v: &[Inline], out: &mut Vec<String>) {
+            for i in v {
+                match i {
+                    Inline::Term { key, form } => {
+                        if !out.contains(key) {
+                            out.push(key.clone());
+                        }
+                        if let TermForm::Text(t) = form {
+                            walk(t, out);
+                        }
+                    }
+                    Inline::Bold(v) | Inline::Italic(v) | Inline::Mono(v) | Inline::Note(v) => walk(v, out),
+                    Inline::Link { text, .. } => walk(text, out),
+                    _ => {}
+                }
+            }
+        }
+        for b in blocks {
+            match b {
+                Block::Heading { text, .. } | Block::Para(text) | Block::Quote(text) => walk(text, &mut self.used_terms),
+                Block::Item { label, text, .. } => {
+                    walk(label.as_deref().unwrap_or(&[]), &mut self.used_terms);
+                    walk(text, &mut self.used_terms);
+                }
+                Block::Figure { caption, .. } | Block::Listing { caption, .. } => walk(caption, &mut self.used_terms),
+                Block::Table { caption, rows, .. } => {
+                    walk(caption, &mut self.used_terms);
+                    rows.iter().flatten().for_each(|c| walk(c, &mut self.used_terms));
+                }
+                Block::Terms => self.term_list = true,
+                _ => {}
+            }
+        }
         let mut h = [0usize; 3];
         for (i, b) in blocks.iter().enumerate() {
             let mark = |k: String, marks: &HashMap<String, String>| marks.get(&k).cloned().unwrap_or_default();
@@ -349,7 +441,7 @@ impl<'a> Writer<'a> {
             Block::ListOfFigures => self.list_of("List of Figures", "Figure", i),
             Block::ListOfTables => self.list_of("List of Tables", "Table", i),
             Block::References => self.references(i),
-            Block::Terms => {} // the glossary's list: a later step
+            Block::Terms => self.term_list(),
             Block::PageBreak => self.page_break = true,
             Block::BodyStarts => self.section_break(),
             Block::Figure { label, caption, picture } => {
@@ -789,6 +881,22 @@ impl<'a> Writer<'a> {
                         }
                     }
                 }
+                Inline::Term { key, form } => {
+                    if !self.terms.iter().any(|t| &t.key == key) {
+                        self.warnings.push(format!("glossary entry {key}: used in the text but not defined, printed as its key"));
+                    }
+                    let text = match form {
+                        TermForm::Text(t) => t.clone(),
+                        _ => self.term_text(key, form),
+                    };
+                    let runs = self.inlines(&text, f);
+                    // linked to its entry in the list, in the text's colour, as the PDF's \gls links
+                    if self.term_list && self.terms.iter().any(|t| &t.key == key) {
+                        x.push_str(&format!("<w:hyperlink w:anchor=\"{}\" w:history=\"1\">{runs}</w:hyperlink>", term_mark(key)));
+                    } else {
+                        x.push_str(&runs);
+                    }
+                }
                 Inline::Note(v) => {
                     let id = self.footnotes.len() + 1;
                     let runs = self.inlines(v, Fmt { size: 20, ..Fmt::default() });
@@ -802,6 +910,11 @@ impl<'a> Writer<'a> {
         }
         x
     }
+}
+
+/// The bookmark of a glossary entry in the list: `_Gls_<key>`, letters and digits only, at most 40 characters.
+fn term_mark(key: &str) -> String {
+    format!("_Gls_{}", key.chars().filter(char::is_ascii_alphanumeric).collect::<String>()).chars().take(40).collect()
 }
 
 /// A PNG's width and height in pixels (its IHDR chunk), None if it is not a PNG.
@@ -822,6 +935,10 @@ fn plain(v: &[Inline]) -> String {
             Inline::Link { text, .. } => plain(text),
             Inline::Ref { label, .. } => label.clone(),
             Inline::Cite(_) | Inline::Break => String::new(),
+            Inline::Term { key, form } => match form {
+                TermForm::Text(t) => plain(t),
+                _ => key.clone(),
+            },
         })
         .collect()
 }

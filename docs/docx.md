@@ -47,7 +47,7 @@ menu. It needs a LaTeX build first: the numbers come from it.
 
 ## Not yet
 
-Code listings (a placeholder), the glossary's list.
+Code listings (a placeholder).
 
 ## Trying it outside Obsidian
 

@@ -27,6 +27,7 @@ struct Input {
     title_prefix: String,
     make_title: String,
     listing_env: String,
+    term: String,
 }
 
 fn input(o: &JsValue) -> Input {
@@ -49,12 +50,13 @@ fn input(o: &JsValue) -> Input {
         title_prefix: text(o, "titlePrefix"),
         make_title: text(o, "makeTitle"),
         listing_env: text(o, "listingEnv"),
+        term: Some(text(o, "termCommand")).filter(|t| !t.is_empty()).unwrap_or_else(|| "term".into()),
     }
 }
 
 impl Input {
     fn setup(&self) -> Setup<'_> {
-        Setup { lists: &self.lists, title_prefix: &self.title_prefix, make_title: &self.make_title, listing_env: &self.listing_env }
+        Setup { lists: &self.lists, title_prefix: &self.title_prefix, make_title: &self.make_title, listing_env: &self.listing_env, term: &self.term }
     }
 
     fn file(&self, name: &str) -> Option<String> {

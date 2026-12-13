@@ -38,7 +38,7 @@ fn main() {
         bib: &bib,
         counts: &counts,
         template: template.as_deref(),
-        setup: Setup { lists: &lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped" },
+        setup: Setup { lists: &lists, title_prefix: "tp", make_title: "maketitlepage", listing_env: "handtyped", term: "term" },
         pictures: &pictures,
     };
     match write(&sources) {

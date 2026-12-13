@@ -205,6 +205,15 @@ a warning.
 One entry per `#` heading. Under it, optionally `**Long form:** ...` and `**Printed as:** ...` (when the name needs
 maths), then the description, and any `$$` equations, which join the description as `\[ ... \]`.
 
+**A glossary note elsewhere in the vault.** The setting **Glossary note** may name any note by its path
+(`Glossary/Terms.md`), read and converted with the notes folder's. Its entries are the headings of its deepest level,
+so a note may group them: `### SNR` under `## S`, below a `# Terms` title; the title, the one-letter headings and any
+introduction print nothing. Chapters link to it by its name, `[[Terms#SNR|SNR]]` (or by its path). Its `.tex` is
+written to the output folder under the note's name (`Terms.tex`), which the main file reads in its preamble
+(`\input{Terms}`). With **Acronyms note** set to a note whose `abbr` property lists `"KEY: Expansion"` items (the
+Abbreviations and Acronyms plugin's list), an acronym entry without its own `**Long form:**` takes the long form from
+there; an acronym with several (`"A / B"`) is reported instead.
+
 ```markdown
 # API
 

@@ -18,7 +18,6 @@ use regex_lite::Regex;
 
 use crate::convert::{link_targets, rx, Index, Options};
 
-rx!(ENTRY, r"^# (.+?)\s*$");
 rx!(HEADING, r"^(#{1,4}) (.*?)( \{-\})?$");
 rx!(ID_LINE, r"^\^([A-Za-z0-9-]+)$");
 rx!(UNNUMBERED, r"\s*\{-\}$");
@@ -170,9 +169,12 @@ pub fn usage(notes: &[Note], glossary: Option<&str>, appendix: Option<&str>, ter
         let name = notes[g].stem;
         let idx = Index::new([(format!("{name}.md").as_str(), notes[g].text)], &Options { glossary: name.to_string(), ..Options::default() });
         let mut heading: Option<String> = None;
+        let level = crate::convert::glossary_level(&shown[g].split('\n').collect::<Vec<_>>());
         for l in shown[g].split('\n') {
-            if let Some(m) = ENTRY.captures(l) {
-                heading = Some(m[1].to_string());
+            if let Some(h) = crate::convert::glossary_entry(l, level) {
+                heading = Some(h.to_string());
+            } else if l.starts_with('#') {
+                heading = None; // the note's title or a letter group
             } else if let Some(h) = &heading {
                 let body = bodies.entry(h.clone()).or_default();
                 body.push_str(l);
@@ -180,7 +182,7 @@ pub fn usage(notes: &[Note], glossary: Option<&str>, appendix: Option<&str>, ter
             }
         }
         let entries_in = |text: &str| -> Vec<String> {
-            link_targets(text).into_iter().filter(|(n, _)| n == name).filter_map(|(_, sub)| idx.entry_of(&sub)).collect()
+            link_targets(text).into_iter().filter(|(n, _)| crate::convert::is_glossary(n, name)).filter_map(|(_, sub)| idx.entry_of(&sub)).collect()
         };
         for (k, n) in notes.iter().enumerate() {
             if k != g && n.included {
@@ -270,7 +272,10 @@ pub fn items(text: &str, role: Role, usage: &Usage) -> Vec<Item> {
     let shown = visible(text);
     let lines: Vec<&str> = shown.split('\n').collect();
     let heads: Vec<(usize, String)> = match role {
-        Role::Glossary => lines.iter().enumerate().filter_map(|(k, l)| ENTRY.captures(l).map(|m| (k, m[1].to_string()))).collect(),
+        Role::Glossary => {
+            let level = crate::convert::glossary_level(&lines);
+            lines.iter().enumerate().filter_map(|(k, l)| crate::convert::glossary_entry(l, level).map(|h| (k, h.to_string()))).collect()
+        }
         Role::Appendix => sections(&lines).into_iter().map(|s| (s.line, s.heading)).collect(),
     };
     heads
@@ -399,6 +404,18 @@ mod tests {
         assert_eq!(it[0].line, 0);
         assert_eq!(it[0].why, "Linked from 3-introduction, 5-methodology");
         assert!(it[1].why.contains("AUC"));
+    }
+
+    /// A glossary note elsewhere in the vault with letter groups (Glossary/Terms): its ### entries are the items, the
+    /// title and letters are not, and links by name or path count.
+    #[test]
+    fn glossary_with_letter_groups() {
+        let terms = "# Terms\n\nIntro, see [[Terms#SNR|SNR]].\n\n## S\n\n### SNR\n\nSignal.\n\n### Spread\n\nUnused.\n";
+        let notes = [n("3-introduction", "The [[Glossary/Terms#SNR|SNR]].\n"), n("Terms", terms)];
+        let u = usage(&notes, Some("Terms"), None, true, false);
+        assert_eq!(u.terms.keys().collect::<Vec<_>>(), ["SNR"]);
+        let it = items(terms, Role::Glossary, &u);
+        assert_eq!(it.iter().map(|i| (i.line, i.heading.as_str(), i.used)).collect::<Vec<_>>(), [(6, "SNR", true), (10, "Spread", false)]);
     }
 
     #[test]

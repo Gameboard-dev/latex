@@ -67,10 +67,11 @@ pub fn write(s: &Sources) -> Result<Written, String> {
     if labels.is_empty() {
         warnings.push("no main.aux from a LaTeX build: section, figure and equation numbers are counted, and references print ??".into());
     }
+    let terms = read::terms(s.main, s.input, &s.setup);
     let cited = cited_keys(&blocks);
     let bib = cite::bibliography(s.bib, &cite::bbl_order(s.bbl), &cited, &mut warnings);
     let counts = word_counts(s.counts);
-    let mut w = xml::Writer::new(&template, &labels, &bib, &counts, s.pictures);
+    let mut w = xml::Writer::new(&template, &labels, &bib, &counts, s.pictures, &terms);
     w.document(&blocks);
     warnings.append(&mut w.warnings);
     let bytes = template.write(&w)?;

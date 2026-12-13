@@ -62,7 +62,12 @@ pub fn bibliography(bib: &str, order: &[String], cited: &[String], warn: &mut Ve
             keys.push(k);
         }
     }
-    let late: Vec<&str> = cited.iter().map(String::as_str).filter(|k| !keys.contains(k)).collect();
+    let mut late: Vec<&str> = Vec::new();
+    for k in cited.iter().map(String::as_str).filter(|k| !keys.contains(k)) {
+        if !late.contains(&k) {
+            late.push(k);
+        }
+    }
     if !late.is_empty() && !order.is_empty() {
         warn.push(format!("cited since the last LaTeX build, numbered after the others until the next build: {}", late.join(", ")));
     }

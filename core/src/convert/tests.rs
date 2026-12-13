@@ -215,6 +215,38 @@ fn glossary() {
     assert_eq!(title_case("area under the curve of x-ray $y$", &Options::default().small_words), "Area Under the Curve of X-Ray $y$");
 }
 
+/// A glossary note anywhere in the vault (author, 2026-12-13: Glossary/Terms): its entries are its deepest headings
+/// (### under ## letters), its title, letters and introduction print nothing and raise no warning, links to it by name
+/// or path give \gls, only the linked entries are defined, and an acronym without a long form takes the acronyms
+/// note's (one with alternatives is reported).
+#[test]
+fn glossary_note_with_letter_groups() {
+    let terms = "# Terms\n\nThe document's terms; acronyms are in [[Acronyms]].\n\n## A\n\n### AP\n**Long form:** average precision\n\nArea under the curve.\n\n\
+                 ## C\n\n### Calibration Set\n\nInputs for calibration.\n\n### Unused Term\n\nNot linked.\n\n## S\n\n### SNR\n\nSignal against noise.\n\n### SD\n\nSpread.\n";
+    let chapter = "The [[Terms#SNR|SNR]], a [[Terms#Calibration Set|calibration set]], [[Glossary/Terms#AP|average precision]] and [[Terms#SD|SD]].\n";
+    let long_forms = [("SNR", "signal-to-noise ratio"), ("SD", "Standard Deviation / Secure Digital")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let o = Options { glossary: "Terms".into(), long_forms, ..Options::default() };
+    let (l, w) = conv_with("Terms.md", terms, &o, &[("3-introduction.md", chapter)]);
+    assert_eq!(
+        l,
+        [
+            r"\term{AP}{AP}{Average Precision}{Area under the curve.}",
+            r"\term[calibration set]{calibrationset}{Calibration Set}{}{Inputs for calibration.}",
+            r"\term{SNR}{SNR}{Signal-to-Noise Ratio}{Signal against noise.}",
+            r"\term{SD}{SD}{}{Spread.}",
+        ]
+    );
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("the entry 'SD' has no **Long form:**"), "{w:?}");
+    let (l, w) = conv_with("3-introduction.md", chapter, &o, &[("Terms.md", terms)]);
+    assert_eq!(l, [r"The \gls{SNR}, a \gls{calibrationset}, \glslink{AP}{average precision} and \gls{SD}."]);
+    assert!(w.is_empty(), "{w:?}");
+    // a note of # entries reads as before
+    assert_eq!(glossary_level(&["# AUC", "Area.", "# TPR", "Rate."]), 1);
+    assert_eq!((glossary_entry("## A", 3), glossary_entry("### SNR ", 3), glossary_entry("# Terms", 3)), (None, Some("SNR"), None));
+    assert_eq!(abbreviations("---\nabbr:\n  - \"SNR: Signal-to-Noise Ratio\"\n  - \"AP: Average Precision\"\n---\n# Body\n")["SNR"], "Signal-to-Noise Ratio");
+}
+
 /// The glossary's .tex defines only the entries a chapter links to, and those a defined entry links to; an unused
 /// entry is neither converted nor warned about (author, 2026-11-07).
 #[test]

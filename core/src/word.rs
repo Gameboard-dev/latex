@@ -92,6 +92,7 @@ async fn run() -> Result<(String, Vec<String>), String> {
         titlePrefix: o.title_prefix.as_str(),
         makeTitle: o.make_title.as_str(),
         listingEnv: o.listing_env.as_str(),
+        termCommand: o.term.as_str(),
     };
     let template_bytes = if template.is_empty() {
         Vec::new()

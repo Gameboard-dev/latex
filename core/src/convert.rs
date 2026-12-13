@@ -92,6 +92,9 @@ pub struct Options {
     /// or without a heading or block (author, 2026-11-15). The plugin fills it from the vault; empty, nothing is
     /// excluded.
     pub excluded_notes: HashSet<String>,
+    /// Long forms of acronyms from a vault-wide list (an `abbr` property of "KEY: Expansion" items, the setting
+    /// "Acronyms note"): an acronym entry of the glossary without its own **Long form:** takes its long form from here.
+    pub long_forms: HashMap<String, String>,
 }
 
 /// A comma-separated setting as its items.
@@ -130,6 +133,7 @@ impl Default for Options {
             small_words: words(DEFAULT_SMALL_WORDS),
             used_terms_only: true,
             excluded_notes: HashSet::new(),
+            long_forms: HashMap::new(),
         }
     }
 }
@@ -213,7 +217,6 @@ rx!(LABELLED_ITEM, r"^- \*\*([^*]+)\*\*\s+(.*\S)\s\^([A-Za-z0-9-]+)$"); // "- **
 rx!(FIELD_RX, r"^\*\*(Long form|Printed as):\*\*\s*(.*?)\s*$");
 rx!(HEADING, r"^(#{1,6}) (.*?)( \{-\})?$");
 rx!(HEADING4, r"^(#{1,4}) (.*?)( \{-\})?$");
-rx!(ENTRY, r"^# (.+?)\s*$");
 rx!(UNNUMBERED, r"\s*\{-\}$");
 rx!(TIKZ_ONLY, r"^(?:\\(usepackage|usetikzlibrary)(\[[^\]]*\])?\{[^}]*\}|\\(begin|end)\{document\})$");
 rx!(TIKZ_LIB, r"^\\usetikzlibrary\{([^}]*)\}$");
@@ -355,6 +358,76 @@ pub fn label_of(bid: &str) -> Result<String> {
     Ok(DASHES.replace_all(bid, |c: &regex_lite::Captures| ["-", ":", "_"][c[0].len() - 1]).into_owned())
 }
 
+/// A heading line's level (`### x` is 3), None for a line that is not a heading.
+fn heading_level(line: &str) -> Option<usize> {
+    let n = line.bytes().take_while(|b| *b == b'#').count();
+    ((1..=6).contains(&n) && line.as_bytes().get(n) == Some(&b' ')).then_some(n)
+}
+
+/// The level of a glossary note's entries: its deepest heading level outside code blocks. A note of `# Entry`
+/// headings is read as before; a note that groups `### Entry` headings under `## A` letters below a `# Title` has its
+/// entries at 3 (author, 2026-12-13: one glossary note anywhere in the vault, such as Glossary/Terms).
+pub fn glossary_level(lines: &[&str]) -> usize {
+    let (mut fence, mut deepest) = (false, 1);
+    for l in lines {
+        if l.trim_start().starts_with("```") {
+            fence = !fence;
+        } else if !fence {
+            deepest = deepest.max(heading_level(l).unwrap_or(0));
+        }
+    }
+    deepest
+}
+
+/// An entry's heading on a line of a glossary note whose entries are at `level` (`### SNR` -> SNR). A heading of one
+/// letter (a letter group) is not an entry.
+pub fn glossary_entry(line: &str, level: usize) -> Option<&str> {
+    if heading_level(line) != Some(level) {
+        return None;
+    }
+    let h = line[level..].trim();
+    let mut chars = h.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) => None,
+        (Some(c), None) if c.is_alphabetic() => None,
+        _ => Some(h),
+    }
+}
+
+/// Whether a link's note is the glossary note: by its name, or by a path ending in it (`Glossary/Terms`).
+pub fn is_glossary(note: &str, glossary: &str) -> bool {
+    let n = note.trim().trim_end_matches(".md");
+    !glossary.is_empty() && (n == glossary || n.rsplit('/').next() == Some(glossary))
+}
+
+/// The `abbr` property of a note, `"KEY: Expansion"` items (the Abbreviations and Acronyms plugin's list): KEY ->
+/// Expansion.
+pub fn abbreviations(md: &str) -> HashMap<String, String> {
+    let md = md.replace("\r\n", "\n");
+    let mut out = HashMap::new();
+    let Some(front) = md.strip_prefix("---\n").and_then(|r| r.split("\n---").next()) else { return out };
+    let mut inside = false;
+    for l in front.lines() {
+        if l.starts_with("abbr:") {
+            inside = true;
+            continue;
+        }
+        if inside {
+            let Some(item) = l.trim_start().strip_prefix("- ") else {
+                if !l.starts_with(' ') {
+                    break;
+                }
+                continue;
+            };
+            let item = item.trim().trim_matches('"').trim_matches('\'');
+            if let Some((k, v)) = item.split_once(": ") {
+                out.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
 /// The glossary key of an entry: its id's letters and digits when it has one (^ground-truth -> groundtruth), otherwise its
 /// heading's, in lower case for a term (Domain Divergence -> domaindivergence) and as written for an acronym (NetIDS).
 pub fn gloss_key(heading: &str, bid: Option<&str>) -> String {
@@ -395,7 +468,13 @@ pub fn title_case(s: &str, small: &[String]) -> String {
         if !first && small.iter().any(|x| *x == w.to_lowercase()) {
             return w.to_lowercase();
         }
-        w.split('-').map(|p| if !p.is_empty() && is_lower(p) { cap(p) } else { p.to_string() }).collect::<Vec<_>>().join("-")
+        // a small word inside a hyphenated one stays lower case too: Signal-to-Noise Ratio, not Signal-To-Noise
+        let small_part = |p: &str| small.iter().any(|x| *x == p.to_lowercase());
+        w.split('-')
+            .enumerate()
+            .map(|(k, p)| if k > 0 && small_part(p) { p.to_lowercase() } else if !p.is_empty() && is_lower(p) { cap(p) } else { p.to_string() })
+            .collect::<Vec<_>>()
+            .join("-")
     };
     s.split(' ').enumerate().map(|(k, w)| if w.contains('\\') || w.contains('$') { w.to_string() } else { word(w, k == 0) }).collect::<Vec<_>>().join(" ")
 }
@@ -508,7 +587,7 @@ pub(crate) fn link_targets(text: &str) -> Vec<(String, String)> {
 /// The glossary entries a text links to, as the links name them ("RMSE", "^ground-truth"): [[glossary#RMSE|...]],
 /// [..](glossary.md#%5Eground-truth).
 fn glossary_targets(text: &str, glossary: &str) -> Vec<String> {
-    link_targets(text).into_iter().filter(|(note, _)| note == glossary).map(|(_, sub)| sub).collect()
+    link_targets(text).into_iter().filter(|(note, _)| is_glossary(note, glossary)).map(|(_, sub)| sub).collect()
 }
 
 impl Index {
@@ -527,11 +606,14 @@ impl Index {
             let shown = crate::used::visible(&text);
             if stem == o.glossary {
                 has_glossary = true;
-                idx.glossary_entries(&lines);
+                let level = glossary_level(&lines);
+                idx.glossary_entries(&lines, level);
                 let mut heading: Option<String> = None;
                 for l in shown.split('\n') {
-                    if let Some(m) = ENTRY.captures(l) {
-                        heading = Some(m[1].to_string());
+                    if let Some(h) = glossary_entry(l, level) {
+                        heading = Some(h.to_string());
+                    } else if heading_level(l).is_some() {
+                        heading = None; // a letter group or the title: no entry's text
                     } else if let Some(h) = &heading {
                         entry_targets.entry(h.clone()).or_default().extend(glossary_targets(l, &o.glossary));
                     }
@@ -587,16 +669,12 @@ impl Index {
         })
     }
 
-    /// The glossary's "# heading" lines and the "^id" line under each. latex_sync.py reads them with one multi-line
-    /// pattern, `^# (.+?)\s*$(?:\n\^([A-Za-z0-9-]+)$)?`, whose `\s*` also runs over whitespace-only lines: the id may
-    /// follow blank lines, so it does here.
-    fn glossary_entries(&mut self, lines: &[&str]) {
+    /// The glossary's entry headings (at `level`, glossary_level) and the "^id" line under each. latex_sync.py read
+    /// them with one multi-line pattern, `^# (.+?)\s*$(?:\n\^([A-Za-z0-9-]+)$)?`, whose `\s*` also runs over
+    /// whitespace-only lines: the id may follow blank lines, so it does here.
+    fn glossary_entries(&mut self, lines: &[&str], level: usize) {
         for (k, l) in lines.iter().enumerate() {
-            let Some(rest) = l.strip_prefix("# ").filter(|r| !r.is_empty()) else { continue };
-            let heading = match rest.trim_end() {
-                "" => &rest[..next(rest, 0)],
-                h => h,
-            };
+            let Some(heading) = glossary_entry(l, level) else { continue };
             self.glossary.push((heading.to_string(), heading.to_string()));
             let mut m = k;
             while m + 1 < lines.len() && lines[m + 1].trim().is_empty() {
@@ -772,7 +850,7 @@ impl Inline<'_> {
             return String::new(); // a link to another note: evidence, left out
         }
         let o = self.o;
-        if note == o.glossary {
+        if is_glossary(note, &o.glossary) {
             // [[glossary#RMSE|RMSE]], [[glossary#^ground-truth|ground truth label]] -> \gls
             let target = sub.trim();
             let (key, heading) = if let Some(id) = target.strip_prefix('^') {
@@ -1875,6 +1953,14 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
         };
         let acronym = is_acronym(&e.heading);
         let mut long = e.long.clone().unwrap_or_default();
+        if acronym && long.is_empty() {
+            // the vault-wide list of acronyms gives a long form the entry lacks; one with alternatives is not guessed
+            match o.long_forms.get(&e.heading) {
+                Some(l) if l.contains(" / ") => c.w(format!("{note}: the entry {} has no **Long form:**, and the acronyms note gives several ({l}): write the one meant under the entry", repr(&e.heading))),
+                Some(l) => long = c.inline(l, e.at),
+                None => {}
+            }
+        }
         if acronym {
             long = title_case(&long, &o.small_words);
         }
@@ -1883,6 +1969,7 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
     };
 
     let mut block: Option<Vec<String>> = None; // a %% block over several lines: its lines so far
+    let level = glossary_level(lines);
     for (k, l) in lines.iter().enumerate() {
         if let Some(b) = block.as_mut() {
             if l.contains("%%") {
@@ -1895,9 +1982,12 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
             continue;
         }
         let id = entry.as_ref().filter(|e| e.desc.is_empty() && e.long.is_none()).and_then(|_| ID_LINE.captures(l));
-        if let Some(m) = ENTRY.captures(l) {
+        if let Some(h) = glossary_entry(l, level) {
             flush(&mut entry, c, &mut out);
-            entry = Some(Entry { heading: m[1].to_string(), at: k, warned: c.warn.len(), ..Entry::default() });
+            entry = Some(Entry { heading: h.to_string(), at: k, warned: c.warn.len(), ..Entry::default() });
+        } else if heading_level(l).is_some() && !in_math {
+            // the note's title or a letter group: it ends the entry before it, and prints nothing
+            flush(&mut entry, c, &mut out);
         } else if let Some(id) = id {
             entry.as_mut().unwrap().id = Some(id[1].to_string()); // ^ground-truth under the heading: the short name links use
         } else if let Some(cm) = COMMENT_LINE.captures(l) {
@@ -1919,7 +2009,10 @@ fn glossary_tex(lines: &[&str], c: &mut Md) -> Result<Vec<String>> {
         } else if in_math {
             maths.push(l.trim().to_string());
         } else if entry.is_none() {
-            c.w(format!("{note}:{}: text before the first entry is left out", c.line(k)));
+            // a note of `# Entry` headings holds nothing else; one with a title and letter groups may introduce itself
+            if level == 1 {
+                c.w(format!("{note}:{}: text before the first entry is left out", c.line(k)));
+            }
         } else if let Some(f) = FIELD_RX.captures(l) {
             if &f[1] == "Long form" {
                 let v = c.inline(&f[2], k);

@@ -232,6 +232,8 @@ The settings tab has a link to this README at the top.
 | Setting | Default | Description |
 | --- | --- | --- |
 | Notes folder | `LaTeX` | The folder whose notes are the document (subfolders are not read). The output folder is always its `compiled` subfolder, and the main file is always `main.tex`. |
+| Glossary note | (empty) | The note whose entries are the glossary. Empty: the notes folder's glossary note. A path (`Glossary/Terms.md`) names a note anywhere in the vault, whose entries may be grouped under letters ([The glossary note](docs/conversion.md#the-glossary-note)). |
+| Acronyms note | (empty) | A note whose `abbr` property (`"KEY: Expansion"`) gives an acronym entry the long form it lacks. |
 | Excluded folders | empty | A regular expression over the paths of folders whose notes are never part of the document, such as notes that explain a chapter in more depth. A chapter's link to a note in a matching folder (to the note, a heading or a block) is left out without a warning. `companion_notes$` matches every folder whose name ends in `companion_notes`; `^LaTeX/drafts$` one folder exactly. Empty excludes nothing. |
 
 **Chapter ordering and inclusion**
