@@ -30,6 +30,12 @@ fn try_call(o: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, Stri
     Reflect::apply(&f, o, &a).map_err(|e| files::reason(&e))
 }
 
+/// Whether a main.aux comes from a build that got through the document: one that stopped in the preamble leaves only
+/// `\relax` (2026-12-14: the Word document was written then, every number `??` and every picture missing).
+fn built(aux: &str) -> bool {
+    aux.contains("\\newlabel{") || aux.contains("\\@writefile{toc}")
+}
+
 /// The names of `\input{name}` lines (outside comments) of the main file.
 fn inputs(main: &str) -> Vec<String> {
     main.lines()
@@ -69,8 +75,8 @@ async fn run() -> Result<(String, Vec<String>), String> {
     .ok_or("the plugin is unloaded")?;
     let main = files::read(&out.join(&format!("{main_name}.tex"))).await.ok_or(format!("no {main_name}.tex in the output folder"))?;
     let aux = files::read(&out.join(&format!("{main_name}.aux"))).await.unwrap_or_default();
-    if aux.is_empty() {
-        return Err(format!("no {main_name}.aux: build the PDF once first (the Word document takes LaTeX's numbers from it)"));
+    if !built(&aux) {
+        return Err(format!("no PDF has been built yet ({main_name}.aux holds no numbers): fix the build first (see its errors above), since the Word document takes LaTeX's numbers and pictures from it"));
     }
 
     // the input: the main file, the files it inputs, the last build's numbers and citations, the .bib and the counts
@@ -179,6 +185,12 @@ async fn rasterise(obs: &JsValue, pdf: &[u8], dpi: f64) -> Result<Vec<u8>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_aux_from_a_build_that_stopped() {
+        assert!(!built("\\relax \n\\gdef \\@abspage@last{1}\n"));
+        assert!(built("\\relax \n\\newlabel{sec:intro}{{1}{1}{Introduction}{section.1}{}}\n"));
+    }
 
     #[test]
     fn inputs_of_the_main_file() {

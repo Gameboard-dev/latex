@@ -40,9 +40,26 @@ pub const PYGMENTS_STYLE: &str = concat!(
     include_str!("pygments-style.tex")
 );
 
+/// Whether a preamble's LaTeX inputs the colours of highlighted code outright (`\input{code/pygments-style}`, not
+/// `\InputIfFileExists`): LaTeX then stops without the file, even in a document with no code (2026-12-14: a rebuilt
+/// output folder had none, and no PDF was made), so the plugin writes it.
+pub fn needs_pygments_style(preamble_tex: &str) -> bool {
+    let stem = PYGMENTS_STYLE_FILE.trim_end_matches(".tex");
+    preamble_tex.lines().map(|l| l.split('%').next().unwrap_or("")).any(|l| l.contains(&format!("\\input{{{stem}}}")) || l.contains(&format!("\\input{{{PYGMENTS_STYLE_FILE}}}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preamble_that_inputs_the_style_outright() {
+        assert!(needs_pygments_style("\\usepackage{fancyvrb}\n\\input{code/pygments-style}\n"));
+        assert!(needs_pygments_style("\\input{code/pygments-style.tex}"));
+        assert!(!needs_pygments_style("\\InputIfFileExists{code/pygments-style.tex}{}{}\n"));
+        assert!(!needs_pygments_style("% \\input{code/pygments-style}\n"));
+        assert!(!needs_pygments_style(&preamble()));
+    }
     use crate::convert::{md_to_tex, Index, Options};
 
     /// The preamble inside the example note's ```latex block.

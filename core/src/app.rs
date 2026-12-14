@@ -1641,6 +1641,9 @@ async fn convert_note(name: &str, md: &str, building: bool) -> bool {
         return unchanged();
     }
     let code_changed = write_code(&code, &out, &s, &mut warn).await;
+    if crate::starter::needs_pygments_style(&tex) {
+        write_pygments_style(&out, &mut warn).await;
+    }
     let target = out.join(&tex_name);
     let old = files::read(&target).await.unwrap_or_default();
     if old == tex {
