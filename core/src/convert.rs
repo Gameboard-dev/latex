@@ -849,6 +849,11 @@ impl Inline<'_> {
         if sub.is_empty() {
             return String::new(); // a link to another note: evidence, left out
         }
+        if sub.trim().starts_with("hl-") {
+            // a link to a highlight (Sidebar Highlights Enhanced writes [[note#hl-<anchor>|↗ line n]]): a note to
+            // the writer, left out, as links to excluded notes are (author, 2026-12-15)
+            return String::new();
+        }
         let o = self.o;
         if is_glossary(note, &o.glossary) {
             // [[glossary#RMSE|RMSE]], [[glossary#^ground-truth|ground truth label]] -> \gls

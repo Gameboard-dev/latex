@@ -92,6 +92,21 @@ fn excluded_notes_left_out_silently() {
 }
 
 #[test]
+fn highlight_links_left_out_silently() {
+    // a link to a highlight in a library note (author, 2026-12-15): left out with no warning, like a link to an
+    // excluded note, so highlights can be referred to in a chapter's text
+    for (md, want) in [
+        ("as found [[Quarry/Library/k/_ Title#hl-0lcucz8|↗ line 45]].", "as found."),
+        ("as found [[Library/k/Paper#hl-1n91413-2|↗ line 9]] and more", "as found and more"),
+        ("as found [[EV-0001]] [[Library/k/Paper#hl-abc|↗ line 1]]. Next", "as found. Next"),
+    ] {
+        let (lines, warn) = conv_with("4-literature_review.md", &format!("{md}\n"), &Options::default(), &[]);
+        assert_eq!(lines.join("\n"), want, "{md}");
+        assert!(warn.is_empty(), "{md}: {warn:?}");
+    }
+}
+
+#[test]
 fn citations() {
     assert_eq!(one("[@a1; @b2]"), r"\cite{a1, b2}");
     assert_eq!(one("[@a1;@b2]"), r"\cite{a1,b2}");
