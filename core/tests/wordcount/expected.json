@@ -1,8 +1,8 @@
 {
- "about": "The counts the thesis's LuaLaTeX counter (wordcount.lua, now in archived/lua-wordcount/) gave for these documents, compiled 2026-10-25 with the thesis's preamble (MiKTeX, latexmk -lualatex): the \\wc@set lines of main.aux. 3-fixture.tex is the converter's output for 3-fixture.md (with glossary.md and 0-preamble.md); probe.tex is raw LaTeX a note may hold, one section per construct.",
+ "about": "The counts the thesis's LuaLaTeX counter (wordcount.lua, now in archived/lua-wordcount/) gave for these documents, compiled 2026-10-25 with the thesis's preamble (MiKTeX, latexmk -lualatex): the \\wc@set lines of main.aux. 3-fixture.tex is the converter's output for 3-fixture.md (with glossary.md and 0-preamble.md); probe.tex is raw LaTeX a note may hold, one section per construct. One count is derived, not compiled: on 2026-12-17 the converter stopped writing \\cites (two in 3-fixture.tex) and writes each work as its own \\cite (five), and the Lua counter counted every citation command as one word, so 'text' went from the 449 it gave to 452.",
  "documents": {
   "3-fixture.tex": {
-   "text": 449,
+   "text": 452,
    "floats": 61
   },
   "probe.tex": {

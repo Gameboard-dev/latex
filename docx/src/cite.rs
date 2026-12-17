@@ -51,7 +51,7 @@ pub fn bbl_order(bbl: &str) -> Vec<String> {
 
 /// The bibliography of the keys `cited` (in the order of the text), numbered by `order` (main.bbl's keys) first.
 pub fn bibliography(bib: &str, order: &[String], cited: &[String], warn: &mut Vec<String>) -> Bibliography {
-    let lib = library(bib, warn);
+    let (lib, cited_names) = library(bib, warn);
     let style = IndependentStyle::from_xml(IEEE).expect("the bundled IEEE style parses");
     let locales: Vec<Locale> = vec![LocaleFile::from_xml(LOCALE_EN_US).expect("the bundled locale parses").into()];
 
@@ -98,41 +98,56 @@ pub fn bibliography(bib: &str, order: &[String], cited: &[String], warn: &mut Ve
         out.entries.push((item.key, label, runs));
     }
     for k in found {
-        if let Some(e) = lib.get(k) {
-            out.names.insert(k.to_string(), names(e));
+        if let Some(n) = cited_names.get(k) {
+            out.names.insert(k.to_string(), n.clone());
         }
     }
     out
 }
 
-/// The .bib's entries; an entry hayagriva cannot read is reported and left out, not the whole file.
-fn library(bib: &str, warn: &mut Vec<String>) -> Library {
-    let mut lib = Library::new();
+/// The .bib's entries, and key -> the names a narrative citation prints; an entry hayagriva cannot read is reported and
+/// left out, not the whole file.
+fn library(bib: &str, warn: &mut Vec<String>) -> (Library, HashMap<String, String>) {
+    let (mut lib, mut cited) = (Library::new(), HashMap::new());
     let parsed = match biblatex::Bibliography::parse(bib) {
         Ok(b) => b,
         Err(e) => {
             warn.push(format!("the .bib could not be read: {e}"));
-            return lib;
+            return (lib, cited);
         }
     };
     for entry in parsed.iter() {
+        // from the .bib as biblatex reads it: hayagriva's names drop `useprefix`
+        cited.insert(entry.key.clone(), names(entry));
         match Entry::try_from(entry) {
             Ok(e) => lib.push(&e),
             Err(e) => warn.push(format!("{}: left out of the bibliography: {e}", entry.key)),
         }
     }
-    lib
+    (lib, cited)
 }
 
-/// The family names a narrative citation prints: one or two names, or the first and "et al.".
-fn names(e: &Entry) -> String {
-    let persons = e.authors().or_else(|| e.editors()).unwrap_or(&[]);
-    let family: Vec<&str> = persons.iter().map(|p| p.name.as_str()).collect();
-    match family.as_slice() {
-        [] => String::new(),
-        [a] => a.to_string(),
-        [a, b] => format!("{a} and {b}"),
-        [a, ..] => format!("{a} et al."),
+/// The family names a narrative citation prints: one or two names, or the first and "et al.". A name's prefix (`van`)
+/// is printed only with `useprefix`, the name's own (biblatex's extended name format, `family=Dijk, prefix=van,
+/// useprefix=true`) or else the entry's option, as biblatex prints it: "van Dijk et al." (2026-12-17).
+fn names(e: &biblatex::Entry) -> String {
+    use biblatex::ChunksExt;
+    let entry_useprefix = e.get("options").map(|o| o.format_verbatim()).is_some_and(|o| {
+        o.split(',').map(|x| x.split_once('=').map_or((x.trim(), "true"), |(k, v)| (k.trim(), v.trim()))).any(|(k, v)| k == "useprefix" && v == "true")
+    });
+    let persons = e.author().ok().filter(|p| !p.is_empty()).or_else(|| e.editors().ok().and_then(|ed| ed.into_iter().next()).map(|(p, _)| p)).unwrap_or_default();
+    // "and others" in the .bib: "et al.", as biblatex prints it
+    let others = persons.last().is_some_and(|p| p.name == "others" && p.given_name.is_empty());
+    let family: Vec<String> = persons
+        .iter()
+        .filter(|p| !(p.name == "others" && p.given_name.is_empty()))
+        .map(|p| if p.use_prefix.unwrap_or(entry_useprefix) && !p.prefix.is_empty() { format!("{} {}", p.prefix, p.name) } else { p.name.clone() })
+        .collect();
+    match (family.as_slice(), others) {
+        ([], _) => String::new(),
+        ([a], false) => a.to_string(),
+        ([a, b], false) => format!("{a} and {b}"),
+        ([a, ..], _) => format!("{a} et al."),
     }
 }
 
@@ -174,6 +189,11 @@ pub fn in_text(cite: &crate::read::Cite, bib: &Bibliography) -> (String, Vec<(St
     if cite.narrative {
         let names: Vec<&str> = cite.items.iter().filter_map(|i| bib.names.get(&i.key)).map(String::as_str).collect();
         lead = names.join(", ");
+        if cite.capital {
+            if let Some(c) = lead.chars().next() {
+                lead = c.to_uppercase().chain(lead[c.len_utf8()..].chars()).collect();
+            }
+        }
         if !lead.is_empty() {
             lead.push('\u{a0}');
         }
@@ -236,9 +256,29 @@ mod tests {
             let (lead, p) = in_text(c, &b);
             format!("{lead}{}", p.iter().map(|x| x.0.as_str()).collect::<String>())
         };
-        assert_eq!(flat(&Cite { items: vec![item("one", "", ""), item("three", "", "")], narrative: false }), "[1, 3]");
-        assert_eq!(flat(&Cite { items: vec![item("two", "see", "p.\u{a0}4")], narrative: false }), "[see 2, p.\u{a0}4]");
-        assert_eq!(flat(&Cite { items: vec![item("one", "", "")], narrative: true }), "Smith et al.\u{a0}[1]");
-        assert_eq!(flat(&Cite { items: vec![item("nope", "", "")], narrative: false }), "[?]");
+        assert_eq!(flat(&Cite { items: vec![item("one", "", ""), item("three", "", "")], narrative: false, capital: false }), "[1, 3]");
+        assert_eq!(flat(&Cite { items: vec![item("two", "see", "p.\u{a0}4")], narrative: false, capital: false }), "[see 2, p.\u{a0}4]");
+        assert_eq!(flat(&Cite { items: vec![item("one", "", "")], narrative: true, capital: false }), "Smith et al.\u{a0}[1]");
+        assert_eq!(flat(&Cite { items: vec![item("nope", "", "")], narrative: false, capital: false }), "[?]");
+    }
+
+    #[test]
+    fn name_prefixes_as_biblatex_prints_them() {
+        // a prefix is printed with useprefix (the name's own, or the entry's option), and capitalised by \Citet; "and
+        // others" is "et al." (2026-12-17: the Word document printed "Dijk et al." where the PDF has "van Dijk et al.")
+        const NAMES: &str = r#"
+@article{dijk, author = {family=Dijk, given=Anna, prefix=van, useprefix=true and Doe, Jane and Roe, Rick}, title = {A}, journal = {J}, year = {2023}}
+@article{hoek, author = {family=Hoek, given=Piet, prefix=van, useprefix=false and Smith, John}, title = {B}, journal = {J}, year = {2020}}
+@article{berg, author = {van der Berg, Jan}, options = {useprefix=true}, title = {C}, journal = {J}, year = {2019}}
+@article{torre, author = {de la Torre, Maria}, title = {D}, journal = {J}, year = {2018}}
+@article{many, author = {Smith, John and others}, title = {E}, journal = {J}, year = {2017}}
+"#;
+        let mut w = Vec::new();
+        let keys: Vec<String> = ["dijk", "hoek", "berg", "torre", "many"].map(String::from).to_vec();
+        let b = bibliography(NAMES, &[], &keys, &mut w);
+        let names: Vec<&str> = keys.iter().map(|k| b.names[k].as_str()).collect();
+        assert_eq!(names, ["van Dijk et al.", "Hoek and Smith", "van der Berg", "Torre", "Smith et al."], "{w:?}");
+        let lead = |capital| in_text(&Cite { items: vec![item("dijk", "", "")], narrative: true, capital }, &b).0;
+        assert_eq!((lead(false).as_str(), lead(true).as_str()), ("van Dijk et al.\u{a0}", "Van Dijk et al.\u{a0}"));
     }
 }

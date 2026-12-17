@@ -25,7 +25,9 @@ menu. It needs a LaTeX build first: the numbers come from it.
 - **Citations.** The bibliography is formatted by [hayagriva](https://github.com/typst/hayagriva) with the official
   IEEE style of the Citation Style Language project (`docx/assets/csl/ieee.csl`, the file Zotero uses) and its en-US
   locale, both compiled in (CC BY-SA 3.0; attribution in THIRD-PARTY-LICENSES.txt). In the text a citation is printed
-  as the PDF prints it: `[2, 7]`, `[8, p. 27]`, `Smith et al. [3]`, each number linked to its entry.
+  as the PDF prints it: `[2, 7]`, `[8, p. 27]`, `Smith et al. [3]`, each number linked to its entry. A narrative
+  citation's names are read from the .bib as biblatex reads them, so a name's prefix is printed only with `useprefix`
+  (`van Dijk et al.`, `Van Dijk et al.` from `\Citet`), and `and others` is `et al.`.
 - **Equations** (`docx/src/math.rs`) are Word's own (Office Math), converted from the LaTeX: letters, numbers,
   operators, Greek, scripts, fractions, roots, accents, `\left...\right` and `\bigl...\bigr` pairs, function names,
   `\text` and the font commands, large operators, and the aligned, gathered, split, cases, matrix and array

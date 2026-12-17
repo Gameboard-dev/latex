@@ -27,7 +27,7 @@ jobs:
     env:
       # obsidian-cargo-lib's commit the plugin is built with (update it when the workspace changes; the plugin needs
       # only its shared crate, obsidian-kit, the word-count crate, and pack, which also builds the Word writer, docx/)
-      CARGO_LIB_COMMIT: 3e042084e3e20df183d262d0544d34fc68258226
+      CARGO_LIB_COMMIT: d1b441f10e5781bfd0e40f5ba7bf75c49a40f95d
       # must match the wasm-bindgen crate (core/Cargo.toml)
       WASM_BINDGEN: 0.2.129
     steps:

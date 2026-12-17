@@ -54,6 +54,8 @@ pub struct TermDef {
 pub struct Cite {
     pub items: Vec<CiteItem>,
     pub narrative: bool,
+    /// `\Citet` (`\Textcite`): the first letter capitalised, a name's prefix at the start of a sentence ("Van Dijk").
+    pub capital: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -858,7 +860,8 @@ impl Inlines<'_, '_> {
             "cite" | "Cite" | "citep" | "parencite" | "citet" | "Citet" | "textcite" | "Textcite" | "cites" => {
                 let narrative = matches!(name.as_str(), "citet" | "Citet" | "textcite" | "Textcite");
                 let (cite, end) = citation(s, at, name == "cites");
-                self.push(Inline::Cite(Cite { narrative, ..cite }));
+                let capital = matches!(name.as_str(), "Citet" | "Textcite");
+                self.push(Inline::Cite(Cite { narrative, capital, ..cite }));
                 end
             }
             "gls" | "Gls" | "glspl" | "Glspl" | "glstext" | "Glstext" | "acrshort" => match arg(at) {
@@ -979,7 +982,7 @@ fn citation(s: &str, mut at: usize, multi: bool) -> (Cite, usize) {
             break;
         }
     }
-    (Cite { items, narrative: false }, at)
+    (Cite { items, narrative: false, capital: false }, at)
 }
 
 /// A pre- or postnote as printed: `p.~27` is `p. 27`.
@@ -1033,8 +1036,8 @@ mod tests {
     fn citations_refs_and_maths() {
         let (b, _) = read("\\begin{document}\nAs @x \\cite{a, b} and \\citet[p.~4]{c}, see Section~\\ref{sec:x} and $x_1$.\n\\end{document}", &[]);
         let Block::Para(p) = &b[0] else { panic!("{b:?}") };
-        assert_eq!(p[1], Inline::Cite(Cite { items: vec![CiteItem { key: "a".into(), pre: "".into(), post: "".into() }, CiteItem { key: "b".into(), pre: "".into(), post: "".into() }], narrative: false }));
-        assert_eq!(p[3], Inline::Cite(Cite { items: vec![CiteItem { key: "c".into(), pre: "".into(), post: "p.\u{a0}4".into() }], narrative: true }));
+        assert_eq!(p[1], Inline::Cite(Cite { items: vec![CiteItem { key: "a".into(), pre: "".into(), post: "".into() }, CiteItem { key: "b".into(), pre: "".into(), post: "".into() }], narrative: false, capital: false }));
+        assert_eq!(p[3], Inline::Cite(Cite { items: vec![CiteItem { key: "c".into(), pre: "".into(), post: "p.\u{a0}4".into() }], narrative: true, capital: false }));
         assert_eq!(p[4], t(", see Section\u{a0}"));
         assert_eq!(p[5], Inline::Ref { label: "sec:x".into(), eq: false });
         assert_eq!(p[7], Inline::Math("x_1".into()));
@@ -1042,6 +1045,11 @@ mod tests {
         let Block::Para(p) = &b[0] else { panic!() };
         let Inline::Cite(c) = &p[0] else { panic!("{p:?}") };
         assert_eq!(c.items.iter().map(|i| (i.key.as_str(), i.pre.as_str(), i.post.as_str())).collect::<Vec<_>>(), [("a", "see", "p.\u{a0}2"), ("b", "", "")]);
+        // a group the converter splits, each work in its own brackets (author, 2026-12-17): "[1, p. 14], [2, p. 3]."
+        let (b, _) = read("\\begin{document}\nx \\cite[p.~14]{a}, \\cite[p.~3]{b}.\n\\end{document}", &[]);
+        let Block::Para(p) = &b[0] else { panic!() };
+        let cite = |key: &str, post: &str| Inline::Cite(Cite { items: vec![CiteItem { key: key.into(), pre: "".into(), post: post.into() }], narrative: false, capital: false });
+        assert_eq!(p[1..], [cite("a", "p.\u{a0}14"), t(", "), cite("b", "p.\u{a0}3"), t(".")]);
     }
 
     #[test]

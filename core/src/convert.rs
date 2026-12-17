@@ -689,6 +689,14 @@ impl Index {
 
 // ------------------------------------------------------------------ inline
 
+/// One work in a citation bracket, `see @key, p. 2`: the space after the `;` before it, its prefix, key and locator.
+struct CiteItem {
+    sep: String,
+    pre: String,
+    key: String,
+    loc: Option<String>,
+}
+
 struct Inline<'a> {
     warn: &'a mut Vec<String>,
     /// "note.md:line", the place every warning names.
@@ -721,9 +729,9 @@ impl Inline<'_> {
         !(self.o.abbreviations.iter().any(|a| last.ends_with(a.as_str())) || tail.ends_with('\\'))
     }
 
-    /// [@a; @b, p. 2] -> \cite[p.~2]{a, b}; per-key prefixes or locators -> \cites.
-    fn bracket_cite(&mut self, content: &str) -> Option<String> {
-        let (mut cites, mut seps) = (Vec::new(), Vec::new());
+    /// The works of a citation bracket's content, `@a; see @b, p. 2` (None if it is not a citation).
+    fn cite_items(content: &str) -> Option<Vec<CiteItem>> {
+        let (mut cites, mut seps) = (Vec::new(), vec![""]);
         let mut last = 0;
         for m in SEMI.captures_iter(content) {
             let all = m.get(0).unwrap();
@@ -732,39 +740,81 @@ impl Inline<'_> {
             last = all.end();
         }
         cites.push(&content[last..]);
-        let mut parsed: Vec<(String, String, Option<String>)> = Vec::new();
-        for (k, it) in cites.iter().enumerate() {
-            let m = CITE_ITEM.captures(if k > 0 { it.trim() } else { it })?;
-            parsed.push((m["pre"].trim().to_string(), m["key"].to_string(), m.name("loc").map(|l| l.as_str().to_string())));
-        }
-        let nonempty = |l: &Option<String>| l.as_deref().is_some_and(|l| !l.is_empty());
-        if parsed[1..].iter().any(|(p, _, _)| !p.is_empty()) || parsed[..parsed.len() - 1].iter().any(|(_, _, l)| nonempty(l)) {
-            self.w(format!("[{content}]: a prefix or locator on a key other than the first or last; written as \\cites"));
-            let mut s = String::from("\\cites");
-            for (p, key, l) in &parsed {
-                if !p.is_empty() {
-                    s += &format!("[{p}]");
-                }
-                if nonempty(l) {
-                    s += &format!("[{}]", Self::locator(l.as_deref().unwrap()));
-                } else if !p.is_empty() {
-                    s += "[]";
-                }
-                s += &format!("{{{key}}}");
-            }
-            return Some(s);
-        }
-        let (pre, post) = (&parsed[0].0, parsed[parsed.len() - 1].2.clone().filter(|l| !l.is_empty()));
-        let mut keys = parsed[0].1.clone();
-        for (sep, (_, key, _)) in seps.iter().zip(&parsed[1..]) {
-            keys += &format!(",{sep}{key}");
-        }
-        let opt = if !pre.is_empty() {
-            format!("[{pre}][{}]", post.as_deref().map(Self::locator).unwrap_or_default())
-        } else {
-            post.as_deref().map(|p| format!("[{}]", Self::locator(p))).unwrap_or_default()
+        cites
+            .iter()
+            .zip(seps)
+            .enumerate()
+            .map(|(k, (it, sep))| {
+                let m = CITE_ITEM.captures(if k > 0 { it.trim() } else { it })?;
+                Some(CiteItem {
+                    sep: sep.to_string(),
+                    pre: m["pre"].trim().to_string(),
+                    key: m["key"].to_string(),
+                    loc: m.name("loc").map(|l| l.as_str().to_string()).filter(|l| !l.is_empty()),
+                })
+            })
+            .collect()
+    }
+
+    /// A group of cited works as printed in one place: `\cite[p.~2]{a, b}` when only the first carries a prefix and
+    /// only the last a locator, as biblatex places them. Otherwise each work is cited on its own, `\cite[p.~2]{a},
+    /// \cite[p.~3]{b}`, which prints IEEE's `[1, p. 2], [2, p. 3]`: the numeric style's `\cites` printed `[1, p. 2, 2,
+    /// p. 3]`, where a reader cannot tell the references from the pages (author, 2026-12-17).
+    fn cite_group(items: &[CiteItem]) -> String {
+        let one = |pre: &str, loc: Option<&str>, keys: &str| {
+            let loc = loc.map(Self::locator);
+            let opt = match (pre.is_empty(), loc) {
+                (false, loc) => format!("[{pre}][{}]", loc.unwrap_or_default()),
+                (true, Some(loc)) => format!("[{loc}]"),
+                (true, None) => String::new(),
+            };
+            format!("\\cite{opt}{{{keys}}}")
         };
-        Some(format!("\\cite{opt}{{{keys}}}"))
+        let last = items.len() - 1;
+        if items[1..].iter().any(|it| !it.pre.is_empty()) || items[..last].iter().any(|it| it.loc.is_some()) {
+            return items.iter().map(|it| one(&it.pre, it.loc.as_deref(), &it.key)).collect::<Vec<_>>().join(", ");
+        }
+        let keys: String = items.iter().enumerate().map(|(k, it)| if k == 0 { it.key.clone() } else { format!(",{}{}", it.sep, it.key) }).collect();
+        one(&items[0].pre, items[last].loc.as_deref(), &keys)
+    }
+
+    /// Whether a separator `|||` stands at `i`, with a space or the line's edge on each side: a mark for the writer
+    /// between one source's citation and links and the next's, `[@a] [[a#hl-x|↗]] ||| [@b]`, which the build leaves out
+    /// (author, 2026-12-17).
+    fn separator_at(s: &str, i: usize) -> bool {
+        let edge = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        s[i..].starts_with(SEPARATOR) && edge(s[..i].chars().next_back()) && edge(s[i + SEPARATOR.len()..].chars().next())
+    }
+
+    /// The next citation bracket from `i`, if only spaces, separators and links the build leaves out come before it: its
+    /// works and the index after it. Adjacent brackets are one group (author, 2026-12-17), so that a chapter can put each
+    /// source's highlight links straight after its citation, `[@a, p. 2] [[a#hl-x|↗]] ||| [@b] [[b#hl-y|↗]]`.
+    fn next_cite(&self, s: &str, mut i: usize) -> Option<(Vec<CiteItem>, usize)> {
+        loop {
+            i += s[i..].len() - s[i..].trim_start().len();
+            let rest = &s[i..];
+            if Self::separator_at(s, i) {
+                i += SEPARATOR.len();
+            } else if rest.starts_with("[[") {
+                let e = find(s, "]]", i)?;
+                if !self.left_out(&s[i + 2..e]) {
+                    return None;
+                }
+                i = e + 2;
+            } else if rest.starts_with('[') {
+                let e = Self::bracket_end(s, i)?;
+                if s[e + 1..].starts_with('(') {
+                    // a Zotero Cite Links link, [❝](zotero://...), is left out too
+                    let u = find(s, ")", e + 2).filter(|_| s[e + 2..].starts_with("zotero:"))?;
+                    i = u + 1;
+                    continue;
+                }
+                let content = &s[i + 1..e];
+                return content.contains('@').then(|| Self::cite_items(content)).flatten().map(|items| (items, e + 1));
+            } else {
+                return None;
+            }
+        }
     }
 
     /// Index of the closing delimiter for the one opening at `i`, skipping maths, code and escapes.
@@ -837,23 +887,25 @@ impl Inline<'_> {
         cmd("ref") || self.o.lists.iter().any(|(_, c, _)| cmd(c))
     }
 
+    /// Whether a wikilink's inner text (`note#sub|alias`) leaves nothing in the build, silently.
+    fn left_out(&self, inner: &str) -> bool {
+        let target = inner.split_once('|').map_or(inner, |(t, _)| t);
+        let (note, sub) = target.split_once('#').unwrap_or((target, ""));
+        let target_note = note.trim().trim_end_matches(".md");
+        // a note in an excluded folder (a companion note), heading or block alike; a link to another note (evidence);
+        // a link to a highlight (Sidebar Highlights Enhanced writes [[note#hl-<anchor>|↗ line n]]), a note to the
+        // writer, left out as links to excluded notes are (author, 2026-12-15)
+        (!target_note.is_empty() && self.o.excluded_notes.contains(target_note)) || sub.is_empty() || sub.trim().starts_with("hl-")
+    }
+
     /// A wikilink's target: a heading's or block's \ref, a labelled list's reference, a glossary entry's \gls, or ""
     /// (a link to another note, left out).
     fn link(&mut self, inner: &str) -> String {
-        let (target, alias) = inner.split_once('|').unwrap_or((inner, ""));
-        let (note, sub) = target.split_once('#').unwrap_or((target, ""));
-        let target_note = note.trim().trim_end_matches(".md");
-        if !target_note.is_empty() && self.o.excluded_notes.contains(target_note) {
-            return String::new(); // a note in an excluded folder (a companion note): left out, heading or block alike
-        }
-        if sub.is_empty() {
-            return String::new(); // a link to another note: evidence, left out
-        }
-        if sub.trim().starts_with("hl-") {
-            // a link to a highlight (Sidebar Highlights Enhanced writes [[note#hl-<anchor>|↗ line n]]): a note to
-            // the writer, left out, as links to excluded notes are (author, 2026-12-15)
+        if self.left_out(inner) {
             return String::new();
         }
+        let (target, alias) = inner.split_once('|').unwrap_or((inner, ""));
+        let (note, sub) = target.split_once('#').unwrap_or((target, ""));
         let o = self.o;
         if is_glossary(note, &o.glossary) {
             // [[glossary#RMSE|RMSE]], [[glossary#^ground-truth|ground truth label]] -> \gls
@@ -1077,10 +1129,15 @@ impl Inline<'_> {
                     i = u + 1;
                     continue;
                 }
-                match content.contains('@').then(|| self.bracket_cite(&content)).flatten() {
-                    Some(cite) => {
-                        out.push(cite);
+                match content.contains('@').then(|| Self::cite_items(&content)).flatten() {
+                    Some(mut items) => {
                         i = e + 1;
+                        while let Some((mut more, end)) = self.next_cite(&s, i) {
+                            more[0].sep = " ".into(); // \cite{a, b}, as [@a; @b] writes it
+                            items.extend(more);
+                            i = end;
+                        }
+                        out.push(Self::cite_group(&items));
                     }
                     None => {
                         out.push("[".into());
@@ -1116,6 +1173,10 @@ impl Inline<'_> {
             } else if rest.starts_with("</span>") && !spans.is_empty() {
                 out.push(spans.pop().unwrap().into());
                 i += "</span>".len();
+            } else if Self::separator_at(&s, i) {
+                // left out with the space before it, as a link to a highlight is
+                Self::drop_space(&mut out);
+                i += SEPARATOR.len();
             } else if rest.starts_with("**") {
                 match Self::matching(&s, i, "**") {
                     None => {
@@ -1181,6 +1242,9 @@ impl Inline<'_> {
 }
 
 rx!(SEMI, r";(\s*)");
+
+/// The writer's separator between one source's citation and links and the next's (Inline::separator_at).
+const SEPARATOR: &str = "|||";
 
 /// Percent-decoding, as urllib.parse.unquote: [W1](glossary.md#%5Eground-truth).
 fn percent(s: &str) -> String {

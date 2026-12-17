@@ -43,7 +43,9 @@ The counter is the `word-count` crate in `obsidian-cargo-lib` (`obsidian-plugins
   never count. A loop whose list is defined elsewhere counts its labels once, and a loop stops at 1,000 passes.
 - A citation counts as printed: one word per work and the words of its notes (`[3, p. 27]` is three, `[3], [4]` two). A
   narrative citation (`\citet`) adds the authors' family names from the `.bib` (`Smith`, `Smith and Jones` or `Smith et
-  al.`). The editors stand in where there are no authors, and the title where there are no names.
+  al.`). The editors stand in where there are no authors, and the title where there are no names. A name's prefix
+  (`van`, `de la`) counts only when biblatex prints it, with `useprefix`: the name's own, in biblatex's extended name
+  format (`family=Dijk, given=Anna, prefix=van, useprefix=true` is `van Dijk`), or the entry's `options`.
 - A glossary entry (`\gls`) counts its text from the glossary; `\glspl` adds an `s`. An entry printed as maths counts as
   inline maths.
 - A reference (`\ref`, `\eqref`, `\rqref`, `\hypref`) is one word, run into the characters around it.

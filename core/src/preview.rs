@@ -426,6 +426,13 @@ pub async fn full_build<H: Host>(h: &H, o: &Options, whole: bool) -> Result<Buil
             let b = h.read(&format!("{FULL}.{ext}")).await.ok_or_else(|| format!("the last full build's {ext} is missing"))?;
             h.write(&format!("{}.{ext}", o.main), &b).await?;
         }
+        // and so are its other files: a cancelled build removes the main file's .aux and .bbl (compile::clean), and the
+        // Word document, which takes its numbers from them, could not be written until a chapter changed (2026-12-17)
+        for ext in KEPT.iter().filter(|e| !["pdf", "synctex.gz"].contains(e)) {
+            if let Some(b) = h.read(&format!("{FULL}.{ext}")).await {
+                h.write(&format!("{}.{ext}", o.main), &b).await?;
+            }
+        }
         let key = text(h, &format!("{FMT}.key")).await;
         built.fmt = !key.is_empty() && !key.starts_with("failed:");
         built.ran.push("nothing: unchanged since the last full build, whose PDF is shown".into());
@@ -1017,6 +1024,80 @@ mod tests {
         assert!(recipe_steps(true, "main")[0].contains(&"-lualatex=lualatex -fmt=fp-preamble %O %S".to_string()));
         let pre = "% \\addbibresource{old.bib}\n\\addbibresource{My Library.bib}\n\\addbibresource[label=x]{b.bib}\n\\bibliography{refs,more}\n";
         assert_eq!(bib_files(pre), ["My Library.bib", "b.bib", "refs.bib", "more.bib"]);
+    }
+
+    /// Files in memory and no programs: for the steps that run none.
+    #[derive(Default)]
+    struct Memory {
+        files: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
+        worker: std::cell::Cell<bool>,
+    }
+
+    impl Host for Memory {
+        async fn read(&self, name: &str) -> Option<Vec<u8>> {
+            self.files.borrow().get(name).cloned()
+        }
+        async fn write(&self, name: &str, data: &[u8]) -> Result<(), String> {
+            self.files.borrow_mut().insert(name.into(), data.to_vec());
+            Ok(())
+        }
+        async fn stat(&self, path: &str) -> Option<(f64, f64)> {
+            self.files.borrow().get(path).map(|b| (0.0, b.len() as f64))
+        }
+        async fn run(&self, cmd: &[String]) -> Result<(i64, String), String> {
+            Err(format!("no programs in this test: {cmd:?}"))
+        }
+        async fn start_worker(&self, _: &[String]) -> Result<(), String> {
+            self.worker.set(true);
+            Ok(())
+        }
+        fn worker_waiting(&self) -> bool {
+            self.worker.get()
+        }
+        async fn request(&self, _: &str) -> Result<(i64, String), String> {
+            Err("no worker in this test".into())
+        }
+        fn stop_worker(&self) {
+            self.worker.set(false);
+        }
+        fn log(&self, _: &str) {}
+        fn now(&self) -> f64 {
+            0.0
+        }
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut f = std::pin::pin!(f);
+        loop {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn an_unchanged_build_puts_back_the_files_the_word_document_reads() {
+        // a cancelled build removed main.aux and main.bbl; nothing changed since the last full build, so none runs, and
+        // its files are put back: the Word document takes its numbers from them (2026-12-17)
+        let h = Memory::default();
+        let o = Options { main: "main".into(), preamble: "0-preamble".into(), term: "term".into(), glossary: "9-glossary".into(), scope: Scope::Chapter, cache_tikz: false, debug: false };
+        block_on(async {
+            h.write("main.tex", b"\\input{0-preamble}\n\\begin{document}\n\\input{3-intro}\n\\end{document}\n").await.unwrap();
+            h.write("0-preamble.tex", b"\\documentclass{article}\n").await.unwrap();
+            h.write("3-intro.tex", b"Text.\n").await.unwrap();
+            let mut texs = input_texts(&h, "main").await;
+            texs.insert("main.tex".into(), text(&h, "main.tex").await);
+            h.write(&format!("{FULL}.texs.json"), serde_json::to_string(&texs).unwrap().as_bytes()).await.unwrap();
+            for ext in ["aux", "bbl", "pdf", "synctex.gz"] {
+                h.write(&format!("{FULL}.{ext}"), format!("the full build's {ext}").as_bytes()).await.unwrap();
+            }
+            let built = full_build(&h, &o, false).await.unwrap();
+            assert!(built.ran[0].starts_with("nothing"), "{:?}", built.ran);
+        });
+        for ext in ["aux", "bbl", "pdf"] {
+            assert_eq!(h.files.borrow().get(&format!("main.{ext}")).map(|b| String::from_utf8_lossy(b).into_owned()), Some(format!("the full build's {ext}")), "main.{ext}");
+        }
     }
 }
 

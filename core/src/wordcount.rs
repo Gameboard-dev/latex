@@ -61,4 +61,24 @@ mod tests {
         let (all, out) = (ctx(&|c| count_chapter(tex, c)), ctx(&|c| count_chapter(&crate::pipeline::leave_out(tex), c)));
         assert_eq!((all.sections, all.warnings), (out.sections, out.warnings));
     }
+
+    #[test]
+    fn citations_beside_their_highlight_links_count_as_one_bracket_did() {
+        // moving each source's highlight links after its own citation (author, 2026-12-17) changes no count
+        let bib = format!("{BIB}\n@article{{two, author = {{Jones, Ann}}, title = {{Two}}, year = {{2021}}}}");
+        let count = |body: &str| {
+            let md = format!("---\nwordcount: true\n---\n# Review\n^sec--review\n\n{body}\n");
+            let o = crate::convert::Options::default();
+            let (tex, _) = crate::convert::md_to_tex("4-review.md", &md, &crate::convert::Index::new([], &o), &o).unwrap();
+            let c = count_chapter(&tex, &Context { rules: &Rules::default(), names: &Names::from_bib(&bib), glossary: &Glossary::from_tex(GLOSSARY, "term"), cites: true });
+            assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+            c.sections[0].1
+        };
+        let hl = |k: &str| format!("[[Library/{k}/Paper#hl-0x{k}|↗ line 4]]");
+        // "Review" and "Text [1, p. 14], [2, p. 3]."
+        assert_eq!(count(&format!("Text [@one, p. 14; @two, p. 3] {} {}.", hl("one"), hl("two"))), 1 + 7);
+        assert_eq!(count(&format!("Text [@one, p. 14] {} [@two, p. 3] {}.", hl("one"), hl("two"))), 1 + 7);
+        // "Text [1, 2]."
+        assert_eq!(count(&format!("Text [@one] {} [@two] {}.", hl("one"), hl("two"))), 1 + 3);
+    }
 }

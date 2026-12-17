@@ -115,9 +115,68 @@ fn citations() {
     assert_eq!(one("@a2020 found it. @b2021 did not."), r"\Citet{a2020} found it. \Citet{b2021} did not.");
     assert_eq!(one("as Smith et al. @b2021 say"), r"as Smith et al. \citet{b2021} say");
     assert_eq!(one("so @k1 [pp. 4-5] says"), r"so \citet[pp.~4-5]{k1} says");
-    assert_eq!(conv_with("x.md", "x [@a1, p. 2; @b2, p. 3]\n", &Options::default(), &[]).0, [r"x \cites[p.~2]{a1}[p.~3]{b2}"]);
-    assert!(warnings("[@a1, p. 2; @b2]\n")[0].ends_with(r"written as \cites"));
     assert_eq!(one("mail a@b.org"), "mail a@b.org");
+}
+
+#[test]
+fn citation_groups_print_as_ieee() {
+    // a locator on a work before the last, or a prefix after the first: each work cited on its own, printed
+    // "[1, p. 2], [2, p. 3]" (the numeric style's \cites printed "[1, p. 2, 2, p. 3]"; author, 2026-12-17)
+    for (md, want) in [
+        ("x [@a1, p. 2; @b2, p. 3].", r"x \cite[p.~2]{a1}, \cite[p.~3]{b2}."),
+        ("x [@a1, p. 2; @b2].", r"x \cite[p.~2]{a1}, \cite{b2}."),
+        ("x [@a1; see @b2, p. 3].", r"x \cite{a1}, \cite[see][p.~3]{b2}."),
+        ("x [see @a1; @b2; @c3, pp. 4, 7].", r"x \cite[see][pp.~4, 7]{a1, b2, c3}."),
+    ] {
+        let (lines, warn) = conv_with("x.md", &format!("{md}\n"), &Options::default(), &[]);
+        assert_eq!(lines.join("\n"), want, "{md}");
+        assert!(warn.is_empty(), "{md}: {warn:?}");
+    }
+}
+
+#[test]
+fn adjacent_citations_are_one_group() {
+    // brackets with only spaces and left-out links between them are one group, so each source's highlight links can
+    // follow its own citation (author, 2026-12-17)
+    let hl = |k: &str| format!("[[Quarry/Library/{k}/_ Title#hl-0ab{k}|↗ line 7]]");
+    for (md, want) in [
+        (format!("x [@a1, p. 14] {} [@b2, p. 3] {}.", hl("a1"), hl("b2")), r"x \cite[p.~14]{a1}, \cite[p.~3]{b2}."),
+        (format!("x [@a1] {} {} [@b2] {} and", hl("a1"), hl("a1"), hl("b2")), r"x \cite{a1, b2} and"),
+        (format!("x [@a1][@b2]  [@c3, p. 5] {} y", hl("c3")), r"x \cite[p.~5]{a1, b2, c3} y"),
+        ("x [@a1; @b2] [@c3, p. 5; @d4] y".into(), r"x \cite{a1}, \cite{b2}, \cite[p.~5]{c3}, \cite{d4} y"),
+        ("x [@a1] [[EV-0001]] [❝](zotero://open-pdf/library/items/A) [@b2]".into(), r"x \cite{a1, b2}"),
+        // not adjacent: text, a printed link or a full stop between them
+        ("x [@a1] text [@b2]".into(), r"x \cite{a1} text \cite{b2}"),
+        ("x [@a1] [EV-1](https://example.org) [@b2]".into(), r"x \cite{a1} \href{https://example.org}{EV-1} \cite{b2}"),
+        (format!("x [@a1] {}. [@b2]", hl("a1")), r"x \cite{a1}. \cite{b2}"),
+    ] {
+        let (lines, warn) = conv_with("4-literature_review.md", &format!("{md}\n"), &Options::default(), &[]);
+        assert_eq!(lines.join("\n"), want, "{md}");
+        assert!(warn.is_empty(), "{md}: {warn:?}");
+    }
+}
+
+#[test]
+fn separators_between_sources_left_out() {
+    // "|||" marks where one source's citation and links end and the next's begin (author, 2026-12-17): left out, and
+    // the citations on each side are still one group
+    let hl = |k: &str| format!("[[Quarry/Library/{k}/_ Title#hl-0ab{k}|↗ line 7]]");
+    for (md, want) in [
+        (format!("x [@a1] {} ||| [@b2] {} {} ||| [@c3, p. 5] {}.", hl("a1"), hl("b2"), hl("b2"), hl("c3")), r"x \cite[p.~5]{a1, b2, c3}."),
+        (format!("x [@a1, p. 2] {} ||| [@b2, p. 3] {}.", hl("a1"), hl("b2")), r"x \cite[p.~2]{a1}, \cite[p.~3]{b2}."),
+        ("x [@a1]|||[@b2]".into(), r"x \cite{a1}|||\cite{b2}"), // not free-standing: text
+        (format!("x [@a1] {} ||| and", hl("a1")), r"x \cite{a1} and"),
+        ("one ||| two |||".into(), "one two"),
+        ("a |||| b".into(), "a |||| b"),
+        ("norm $|||x|||$ and `a ||| b`".into(), r"norm $|||x|||$ and \texttt{a ||| b}"),
+    ] {
+        let (lines, warn) = conv_with("4-literature_review.md", &format!("{md}\n"), &Options::default(), &[]);
+        assert_eq!(lines.join("\n"), want, "{md}");
+        assert!(warn.is_empty(), "{md}: {warn:?}");
+    }
+    // a table row's empty cells are cells, not separators
+    let (lines, _) = conv_with("x.md", "| a | b | c |\n| --- | --- | --- |\n| 1 ||| 3 |\n", &Options::default(), &[]);
+    assert!(!lines.join("\n").contains("|||"), "{lines:?}");
 }
 
 #[test]

@@ -87,7 +87,25 @@ Citations use Pandoc's syntax, as the Zotero Cite Links plugin writes it, and be
 | `[see @a, p. 2]` | `\cite[see][p.~2]{a}` |
 | `@key` | `\citet{key}` (`\Citet` at the start of a sentence) |
 | `@key [p. 4]` | `\citet[p.~4]{key}` |
-| a prefix or locator on a key after the first | `\cites` |
+| `[@a, p. 2; @b, p. 3]` | `\cite[p.~2]{a}, \cite[p.~3]{b}` |
+| `[@a, p. 2] [@b, p. 3]` | `\cite[p.~2]{a}, \cite[p.~3]{b}` |
+| `[@a] [[a#hl-x]] [@b] [[b#hl-y]]` | `\cite{a, b}` |
+
+biblatex places a prefix before the first work of a `\cite` and a locator after the last. So when a work other than
+the last has a locator, or a work other than the first has a prefix, each work is cited on its own and the citations
+are joined by commas. They print `[1, p. 2], [2, p. 3]`, the form IEEE uses. (`\cites` in the numeric style would
+print `[1, p. 2, 2, p. 3]`, where the reader cannot tell references from pages.)
+
+Citation brackets with nothing between them but spaces and links the build leaves out (links to highlights, to whole
+notes or to excluded notes, and Zotero Cite Links' `[❝](zotero:…)` links) are one group, read as if they were one
+bracket. A chapter can therefore put each source's highlight links straight after its own citation. A word, a full
+stop or a printed link between two brackets keeps them apart.
+
+A separator `|||`, with a space on each side, marks in the note where one source's citation and links end and the
+next's begin: `[@a] [[a#hl-x|↗ line 4]] ||| [@b] [[b#hl-y|↗ line 9]]`. The build leaves it out, with the space before
+it, wherever it stands in running text, and it does not split a group. It is text when it touches other characters
+(`a|||b`), in code and in maths. Do not start a line with it: a line that starts with `|` is a table row. The word count is the same either way: a citation counts
+one word per work plus the words of its notes ([Word counts](word-counts.md)).
 
 ## Inline formatting and lists
 
