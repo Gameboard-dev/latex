@@ -57,6 +57,26 @@ fn comments_and_dividers() {
     assert_eq!(one("as error [[EV-0379]] %%[ev] R-770559a0%%. Next"), "as error. Next");
 }
 
+/// A % after a number is a per cent sign, escaped so that it does not start a LaTeX comment; \% stays as written, a
+/// %% comment stays a comment, and code, maths and code blocks are copied as they are.
+#[test]
+fn percent_after_a_number() {
+    assert_eq!(one("fell by 9% and 90% of 0.5% (12 %)."), r"fell by 9\% and 90\% of 0.5\% (12 \%).");
+    assert_eq!(one("fell by 9\u{a0}% overall"), "fell by 9\u{a0}\\% overall");
+    assert_eq!(one(r"already 11\% here"), r"already 11\% here");
+    assert_eq!(one("text 5 %%c%%"), "text 5 %c");
+    assert_eq!(one("a 10% cut, **20%** and *30%*, ^[40% here]"), r"a 10\% cut, \textbf{20\%} and \emph{30\%}, \footnote{40\% here}");
+    assert_eq!(one("code `50%` stays"), r"code \texttt{50\%} stays");
+    assert_eq!(one(r"maths $12\%$ stays"), r"maths $12\%$ stays");
+    assert_eq!(one("an SNR of 3% [[x/y#hl-0abc|↗ line 9]] [[x/y#hl-1%20a|↗ 2%]]."), r"an SNR of 3\%.");
+    assert_eq!(conv("```tikz\n\\begin{tikzpicture}\n  % 12% of values\n\\end{tikzpicture}\n```\n")[1], "  % 12% of values");
+    // not after a number: kept, and named in the log
+    let w = warnings("100 per cent, or % alone\n");
+    assert!(w.len() == 1 && w[0].contains("not after a number"), "{w:?}");
+    let w = warnings("maths $x = 12%$ here\n");
+    assert!(w.len() == 1 && w[0].contains("in the maths"), "{w:?}");
+}
+
 #[test]
 fn left_out() {
     assert_eq!(one("rather than an average [[EV-0215]], [[EV-0308]], and it calls"), "rather than an average, and it calls");

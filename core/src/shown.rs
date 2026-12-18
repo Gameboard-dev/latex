@@ -133,7 +133,9 @@ impl App {
         let part = |stem: &Option<String>| {
             let name = format!("{}.md", stem.as_deref()?);
             let text = self.notes.get(&name)?;
-            let path = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+            // a glossary note named elsewhere in the vault (Glossary/Terms.md) is not in the notes folder
+            let external = self.external_glossary().filter(|p| p.rsplit('/').next() == Some(name.as_str()));
+            let path = external.unwrap_or_else(|| if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") });
             Some(used::Part { path, text, included: !self.left_out(&name) })
         };
         let report = used::report(part(&l.glossary), part(&l.appendix), &usage);

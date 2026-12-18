@@ -122,7 +122,7 @@ one word per work plus the words of its notes ([Word counts](word-counts.md)).
 | `- x` | an `itemize` item |
 | `1. x` | an `enumerate` item (indentation is kept) |
 
-Anything else, such as `\gls{API}` or `$x$`, is already LaTeX and is copied as it is. In prose, write `%` as `\%`.
+Anything else, such as `\gls{API}` or `$x$`, is already LaTeX and is copied as it is, with one exception: a `%` straight after a number, or after a number and a space (`9%`, `0.5%`, `12 %`), is a per cent sign and is written `\%`, since in LaTeX a bare `%` starts a comment and the rest of the line would be left out of the PDF. `\%` written by hand stays as it is. Any other bare `%` in prose is kept (it may be a comment written on purpose) and is named in the log, as is a `%` inside `$...$`; code, ```` ```tikz ```` and other code blocks, and `$$` blocks are copied untouched, so a `%` there is still a LaTeX comment.
 
 ## Equations
 

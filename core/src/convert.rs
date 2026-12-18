@@ -23,7 +23,8 @@
 //! - Inline: links to headings and ids are \ref (a tie after Section, Table ...), `^rq1`/`^hyp2a` ids are \rqref/\hypref,
 //!   glossary links are \gls/\Gls/\glspl/\glslink, Pandoc citations are biblatex (\cite, \citet/\Citet, \cites),
 //!   `*x*` \emph, `_x_` \textit, `**x**` \textbf, `` `x` `` \texttt, coloured spans \textcolor, `^[x]` \footnote, Markdown
-//!   links \href, curly quotes TeX quotes. Everything else is LaTeX already.
+//!   links \href, curly quotes TeX quotes, a `%` after a number `\%` (a per cent sign, not a comment). Everything else
+//!   is LaTeX already.
 //! - Lists (itemize, enumerate, labelled lists `- **H2a** text ^hyp2a`), tables (booktabs; size and widths automatic,
 //!   `%%[cols]` and `%%[size]` above to override), and the glossary note (`# heading` entries -> \term).
 //!
@@ -978,6 +979,17 @@ impl Inline<'_> {
         }
     }
 
+    /// Whether `before` ends with a digit, or a digit and one space (ordinary, no-break or thin), so that a % after it
+    /// is a per cent sign: "9%", "0.5%", "9 %", "9\u{a0}%".
+    fn after_number(before: &str) -> bool {
+        let mut cs = before.chars().rev();
+        match cs.next() {
+            Some(c) if c.is_ascii_digit() => true,
+            Some(' ' | '\u{a0}' | '\u{2009}' | '\u{202f}') => cs.next().is_some_and(|c| c.is_ascii_digit()),
+            _ => false,
+        }
+    }
+
     /// The text before a removed link loses the space it had (out's last piece, as the Python's list does).
     fn drop_space(out: &mut [String]) {
         if let Some(last) = out.last_mut().filter(|l| l.ends_with(' ')) {
@@ -1015,6 +1027,10 @@ impl Inline<'_> {
                     e = if b[e] == b'\\' { skip2(&s, e) } else { next(&s, e) };
                 }
                 let end = (e + 1).min(n);
+                // maths is copied as it is, so a % in it is still a comment, which would take the closing $ with it
+                if s[i..end].replace("\\\\", "").replace("\\%", "").contains('%') {
+                    self.w(format!("a % in the maths {} starts a LaTeX comment; write \\%", repr(&s[i..end])));
+                }
                 out.push(s[i..end].to_string());
                 i = end;
             } else if c == b'`' {
@@ -1224,6 +1240,16 @@ impl Inline<'_> {
                 };
                 if let Some(q) = quote {
                     out.push(q.into());
+                } else if ch == '%' {
+                    // A lone % (%% is a comment, above; \% a command) starts a LaTeX comment, which would drop the rest
+                    // of the line from the PDF in silence. After a number ("9%", "9 %") it can only be a per cent sign,
+                    // so it is escaped; anywhere else it is kept, since a hand-written comment is possible, and named.
+                    if Self::after_number(&s[..i]) {
+                        out.push("\\%".into());
+                    } else {
+                        self.w("a % not after a number starts a LaTeX comment: the rest of the line is left out of the PDF; write \\% for a per cent sign, or %% … %% for a comment".into());
+                        out.push("%".into());
+                    }
                 } else {
                     if rest.starts_with("==") || rest.starts_with("~~") {
                         self.w(format!("Markdown {} (highlight or strike-through) has no LaTeX rule; copied as it is", &rest[..2]));

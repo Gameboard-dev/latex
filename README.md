@@ -214,7 +214,7 @@ The full rules are in [docs/conversion.md](docs/conversion.md). The most used co
 
 Other points:
 
-- Anything else, such as `$x$` or `\gls{API}`, is already LaTeX and is copied unchanged. In prose, write `%` as `\%`.
+- Anything else, such as `$x$` or `\gls{API}`, is already LaTeX and is copied unchanged, except that a `%` after a number (`9%`, `12 %`) is written `\%`, a per cent sign (a bare `%` starts a LaTeX comment). Any other bare `%` in prose, and a `%` in `$...$`, is copied and named in the log.
 - Only the preamble note holds a ```` ```latex ```` block; in another note it is copied with a warning.
 - Caption lines use an arrow tag of the Tags for Markdown plugin, `((<tag|Figure))`, and must hold no other `|`.
 - Whatever cannot be represented is written as well as it can be and reported in the log with its line number.
